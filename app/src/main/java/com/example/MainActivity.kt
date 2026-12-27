@@ -1,0 +1,177 @@
+package com.example
+
+import android.Manifest
+import android.app.PictureInPictureParams
+import android.content.res.Configuration
+import android.os.Build
+import android.os.Bundle
+import android.util.Rational
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.service.GpsLocationTracker
+import com.example.service.VoiceAlertManager
+import com.example.ui.TrafficAlertScreen
+import com.example.ui.theme.MapCanhBaoTheme
+import com.example.viewmodel.TrafficAlertViewModel
+
+class MainActivity : ComponentActivity() {
+
+    private val viewModel: TrafficAlertViewModel by viewModels()
+    private lateinit var voiceAlertManager: VoiceAlertManager
+    private lateinit var gpsLocationTracker: GpsLocationTracker
+
+    private val isInPipModeState = mutableStateOf(false)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        voiceAlertManager = VoiceAlertManager(this)
+        gpsLocationTracker = GpsLocationTracker(this)
+        isInPipModeState.value =
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
+
+        setContent {
+            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+            val isInPipMode by isInPipModeState
+
+            val permissionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestMultiplePermissions()
+            ) { permissions ->
+                val granted = permissions[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+                    permissions[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+                viewModel.onLocationPermissionResult(granted)
+            }
+
+            // Check & request runtime location permissions once on launch
+            LaunchedEffect(Unit) {
+                if (gpsLocationTracker.hasLocationPermission()) {
+                    viewModel.onLocationPermissionResult(true)
+                } else {
+                    permissionLauncher.launch(
+                        arrayOf(
+                            Manifest.permission.ACCESS_FINE_LOCATION,
+                            Manifest.permission.ACCESS_COARSE_LOCATION
+                        )
+                    )
+                }
+            }
+
+            // Collect live GPS updates when permission is granted
+            LaunchedEffect(uiState.hasLocationPermission) {
+                if (uiState.hasLocationPermission) {
+                    gpsLocationTracker.locationUpdates().collect { location ->
+                        viewModel.onRealLocationUpdate(location)
+                    }
+                }
+            }
+
+            // Configure Android 12+ auto-enter PiP seamlessly
+            LaunchedEffect(uiState.preferences.autoPipEnabled) {
+                updateAutoPipParams(uiState.preferences.autoPipEnabled)
+            }
+
+            // Speak Vietnamese voice announcements with cooldown
+            LaunchedEffect(uiState.pendingVoiceAnnouncement) {
+                val announcement = uiState.pendingVoiceAnnouncement ?: return@LaunchedEffect
+                if (uiState.preferences.voiceAlertsEnabled) {
+                    voiceAlertManager.speakWithCooldown(
+                        alertKey = announcement.key,
+                        message = announcement.message
+                    )
+                }
+                viewModel.consumeVoiceAnnouncement()
+            }
+
+            // Show transient Vietnamese toast notifications
+            LaunchedEffect(uiState.pendingToastRes) {
+                val resId = uiState.pendingToastRes ?: return@LaunchedEffect
+                Toast.makeText(this@MainActivity, getString(resId), Toast.LENGTH_SHORT).show()
+                viewModel.consumeToast()
+            }
+
+            MapCanhBaoTheme(darkTheme = uiState.preferences.darkMapEnabled) {
+                TrafficAlertScreen(
+                    uiState = uiState,
+                    isInPipMode = isInPipMode,
+                    viewModel = viewModel,
+                    onRequestLocationPermission = {
+                        permissionLauncher.launch(
+                            arrayOf(
+                                Manifest.permission.ACCESS_FINE_LOCATION,
+                                Manifest.permission.ACCESS_COARSE_LOCATION
+                            )
+                        )
+                    },
+                    onEnterPipMode = { triggerPictureInPicture() }
+                )
+            }
+        }
+    }
+
+    private fun buildPipParams(autoEnter: Boolean): PictureInPictureParams? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(3, 4))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(autoEnter)
+            builder.setSeamlessResizeEnabled(true)
+        }
+        return builder.build()
+    }
+
+    private fun updateAutoPipParams(autoEnter: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            buildPipParams(autoEnter)?.let { setPictureInPictureParams(it) }
+        }
+    }
+
+    private fun triggerPictureInPicture() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val params = buildPipParams(viewModel.uiState.value.preferences.autoPipEnabled)
+            if (params != null) {
+                enterPictureInPictureMode(params)
+            }
+        } else {
+            Toast.makeText(
+                this,
+                getString(R.string.toast_pip_unsupported),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
+            viewModel.uiState.value.preferences.autoPipEnabled
+        ) {
+            triggerPictureInPicture()
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        isInPipModeState.value = isInPictureInPictureMode
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (::voiceAlertManager.isInitialized) {
+            voiceAlertManager.shutdown()
+        }
+    }
+}

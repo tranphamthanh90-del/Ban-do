@@ -1,0 +1,74 @@
+<resources>
+    <string name="app_name">Map Cảnh Báo</string>
+
+    <!-- Alert types -->
+    <string name="alert_type_speed_camera">Camera phạt nguội</string>
+    <string name="alert_type_no_stopping">Khu vực cấm dừng, cấm đỗ</string>
+    <string name="alert_type_speed_zone">Biển giới hạn tốc độ</string>
+
+    <!-- HUD & Status -->
+    <string name="speed_unit_kmh">km/h</string>
+    <string name="speed_limit_cd">Biển giới hạn tốc độ %1$d km/h</string>
+    <string name="alert_ahead_format">Phía trước %1$dm: %2$s</string>
+    <string name="overspeed_warning">VƯỢT QUÁ TỐC ĐỘ! Giới hạn %1$d km/h</string>
+    <string name="gps_waiting">Đang chờ tín hiệu GPS…</string>
+    <string name="gps_live">GPS trực tiếp</string>
+    <string name="sim_mode_badge">MÔ PHỎNG AN TOÀN</string>
+    <string name="sim_mode_short">Mô phỏng</string>
+    <string name="map_engine_google">Google Maps</string>
+    <string name="map_engine_osm">OpenStreetMap</string>
+
+    <!-- Actions & Buttons -->
+    <string name="action_demo_route">Chỉ đường mẫu</string>
+    <string name="action_clear_route">Xóa tuyến</string>
+    <string name="action_enter_pip">Bong bóng PiP</string>
+    <string name="action_recenter">Về vị trí hiện tại</string>
+    <string name="action_toggle_voice_on">Đang bật cảnh báo giọng nói</string>
+    <string name="action_toggle_voice_off">Đang tắt cảnh báo giọng nói</string>
+    <string name="action_alert_points">Điểm cảnh báo</string>
+    <string name="action_settings">Cài đặt</string>
+    <string name="action_start_sim">Chạy mô phỏng an toàn</string>
+    <string name="action_stop_sim">Dừng mô phỏng</string>
+    <string name="action_grant_location">Cấp quyền GPS</string>
+    <string name="action_close">Đóng</string>
+
+    <!-- Permission & Toasts -->
+    <string name="permission_location_rationale">Cần quyền GPS để đo tốc độ thực tế và phát cảnh báo sớm khi đến gần điểm kiểm soát.</string>
+    <string name="toast_route_drawn">Đã vẽ tuyến chỉ đường mẫu: Cộng Hòa → Sân bay Tân Sơn Nhất</string>
+    <string name="toast_route_cleared">Đã xóa tuyến chỉ đường</string>
+    <string name="toast_pip_unsupported">Cần Android 8.0 trở lên để dùng chế độ PiP</string>
+    <string name="toast_location_denied">Cần quyền GPS để đo tốc độ và cảnh báo</string>
+
+    <!-- TTS Messages -->
+    <string name="tts_alert_ahead">Chú ý, phía trước %1$d mét có %2$s</string>
+    <string name="tts_overspeed">Bạn đang vượt quá tốc độ giới hạn %1$d ki lô mét trên giờ</string>
+
+    <!-- Sheets & Filters -->
+    <string name="sheet_alerts_title">Điểm cảnh báo giao thông</string>
+    <string name="filter_all">Tất cả</string>
+    <string name="filter_camera">Camera</string>
+    <string name="filter_no_stopping">Cấm dừng</string>
+    <string name="filter_speed_zone">Tốc độ</string>
+    <string name="point_limit_radius_format">Tối đa %1$d km/h • Bán kính %2$dm</string>
+    <string name="point_distance_km_format">Cách %1$.1f km</string>
+    <string name="point_distance_m_format">Cách %1$d m</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Cài đặt cảnh báo</string>
+    <string name="settings_voice_title">Cảnh báo giọng nói tiếng Việt</string>
+    <string name="settings_voice_desc">Tự động đọc cảnh báo khoảng cách và vượt tốc độ</string>
+    <string name="settings_auto_pip_title">Tự động thu nhỏ PiP</string>
+    <string name="settings_auto_pip_desc">Chuyển sang bong bóng PiP khi nhấn Home</string>
+    <string name="settings_dark_map_title">Bản đồ chế độ ban đêm</string>
+    <string name="settings_dark_map_desc">Giảm chói mắt khi lái xe buổi tối</string>
+    <string name="settings_radius_title">Cảnh báo sớm hơn</string>
+    <string name="settings_radius_format">Hệ số bán kính: %1$d%%</string>
+    <string name="settings_filter_section">Loại điểm cảnh báo hiển thị</string>
+    <string name="settings_map_source_title">Nguồn bản đồ hiện tại</string>
+    <string name="settings_map_source_osm_hint">Đang dùng OpenStreetMap trực tiếp. Thêm GOOGLE_MAPS_API_KEY trong bảng Secrets của AI Studio để bật Google Maps và lớp giao thông trực tiếp.</string>
+    <string name="settings_map_source_google_hint">Đang kết nối Google Maps SDK cùng lớp tình trạng giao thông trực tiếp.</string>
+
+    <!-- Route summary -->
+    <string name="route_summary_title">Tuyến mẫu: Cộng Hòa → Tân Sơn Nhất</string>
+    <string name="route_summary_detail">%1$.1f km • %2$d điểm cảnh báo trên tuyến</string>
+</resources>
