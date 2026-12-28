@@ -9,8 +9,10 @@ import com.example.data.AlertPointsRepository
 import com.example.data.AlertPreferencesRepository
 import com.example.model.ActiveAlert
 import com.example.model.ActiveTurnInstruction
+import com.example.model.AlertFilterGroup
 import com.example.model.AlertPoint
 import com.example.model.AlertPreferences
+import com.example.model.AlertSource
 import com.example.model.AlertType
 import com.example.model.CameraBoundsTarget
 import com.example.model.CameraFocusTarget
@@ -26,6 +28,7 @@ import com.example.model.PlaceSuggestion
 import com.example.model.VehicleProfile
 import com.example.model.VoiceAnnouncement
 import com.example.service.OsmNavigationService
+import com.example.service.OverpassAlertService
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,12 +37,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlin.math.atan2
-import kotlin.math.cos
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlin.math.cos
 
 data class TrafficAlertUiState(
     val telemetry: DrivingTelemetry = DrivingTelemetry(
@@ -48,8 +50,13 @@ data class TrafficAlertUiState(
     val currentSpeedLimitKmh: Int = TrafficAlertViewModel.DEFAULT_SPEED_LIMIT_KMH,
     val activeAlert: ActiveAlert? = null,
     val isOverspeeding: Boolean = false,
+    // 3 Alert Data Sources
+    val defaultAlertPoints: List<AlertPoint> = AlertPointsRepository.points,
+    val overpassAlertPoints: List<AlertPoint> = emptyList(),
+    val customAlertPoints: List<AlertPoint> = emptyList(),
     val allAlertPoints: List<AlertPoint> = AlertPointsRepository.points,
     val visibleAlertPoints: List<AlertPoint> = AlertPointsRepository.points,
+    val isScanningOverpass: Boolean = false,
     // Search & destination pin
     val searchQuery: String = "",
     val isSearching: Boolean = false,
@@ -57,13 +64,14 @@ data class TrafficAlertUiState(
     val searchErrorRes: Int? = null,
     val pinnedDestination: GeoCoordinate? = null,
     val pinnedDestinationName: String? = null,
-    // OSRM Route & Turn-by-turn navigation
+    // Multi-Route OSRM & Turn-by-Turn Navigation
     val vehicleProfile: VehicleProfile = VehicleProfile.MOTORBIKE,
     val isCalculatingRoute: Boolean = false,
-    val activeRoute: NavigationRoute? = null,
+    val alternativeRoutes: List<NavigationRoute> = emptyList(),
+    val selectedRouteIndex: Int = 0,
     val navigationPhase: NavigationPhase = NavigationPhase.IDLE,
     val activeTurnInstruction: ActiveTurnInstruction? = null,
-    // Map & HUD state
+    // Map, Compass & HUD State
     val preferences: AlertPreferences = AlertPreferences(),
     val selectedPoint: AlertPoint? = null,
     val cameraFocusTarget: CameraFocusTarget? = null,
@@ -76,12 +84,19 @@ data class TrafficAlertUiState(
     val hasLocationPermission: Boolean = false,
     val pendingVoiceAnnouncement: VoiceAnnouncement? = null,
     val pendingToastMessage: String? = null
-)
+) {
+    val activeRoute: NavigationRoute?
+        get() = alternativeRoutes.getOrNull(selectedRouteIndex)
+
+    val isDangerAlertActive: Boolean
+        get() = isOverspeeding || (activeAlert?.point?.type?.isHighPriorityDanger == true)
+}
 
 class TrafficAlertViewModel(application: Application) : AndroidViewModel(application) {
 
     private val preferencesRepository = AlertPreferencesRepository(application)
     private val navigationService = OsmNavigationService()
+    private val overpassService = OverpassAlertService()
 
     private val _uiState = MutableStateFlow(TrafficAlertUiState())
     val uiState: StateFlow<TrafficAlertUiState> = _uiState.asStateFlow()
@@ -89,6 +104,7 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
     private var searchJob: Job? = null
     private var routeJob: Job? = null
     private var simulationJob: Job? = null
+    private var overpassJob: Job? = null
 
     private var activeStepIndex: Int = 0
     private val spokenStepThresholds = mutableSetOf<String>()
@@ -98,25 +114,50 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
     init {
         viewModelScope.launch {
             preferencesRepository.preferencesFlow.collect { prefs ->
+                val wasOverpassEnabled = _uiState.value.preferences.overpassScanEnabled
                 _uiState.update { state ->
-                    val filtered = state.allAlertPoints.filter { it.type in prefs.enabledTypes }
-                    val updatedRoute = state.activeRoute?.let { route ->
-                        route.copy(
-                            corridorAlertIds = findCorridorAlertIds(route.polylinePoints, filtered)
-                        )
+                    rebuildMergedPoints(state.copy(preferences = prefs))
+                }
+                if (prefs.overpassScanEnabled && !wasOverpassEnabled) {
+                    scanOverpassAroundCurrent(forceRefresh = false)
+                } else if (!prefs.overpassScanEnabled && wasOverpassEnabled) {
+                    _uiState.update { state ->
+                        rebuildMergedPoints(state.copy(overpassAlertPoints = emptyList()))
                     }
-                    state.copy(
-                        preferences = prefs,
-                        visibleAlertPoints = filtered,
-                        activeRoute = updatedRoute
-                    )
                 }
                 evaluateTelemetry(_uiState.value.telemetry, emitVoice = false)
             }
         }
+
+        viewModelScope.launch {
+            preferencesRepository.customPointsFlow.collect { custom ->
+                _uiState.update { state ->
+                    rebuildMergedPoints(state.copy(customAlertPoints = custom))
+                }
+            }
+        }
     }
 
-    // ==================== LOCATION & PERMISSION ====================
+    private fun rebuildMergedPoints(state: TrafficAlertUiState): TrafficAlertUiState {
+        val combined = buildList {
+            addAll(state.defaultAlertPoints)
+            if (state.preferences.overpassScanEnabled) {
+                addAll(state.overpassAlertPoints)
+            }
+            addAll(state.customAlertPoints)
+        }
+        val visible = combined.filter { it.type.group in state.preferences.enabledGroups }
+        val updatedRoutes = state.alternativeRoutes.map { route ->
+            attachCorridorAlerts(route, visible)
+        }
+        return state.copy(
+            allAlertPoints = combined,
+            visibleAlertPoints = visible,
+            alternativeRoutes = updatedRoutes
+        )
+    }
+
+    // ==================== LOCATION & COMPASS ====================
 
     fun onLocationPermissionResult(granted: Boolean) {
         _uiState.update { it.copy(hasLocationPermission = granted) }
@@ -129,8 +170,6 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         if (_uiState.value.telemetry.isSimulated) return
 
         val speedKmh = (location.speed * 3.6f).toInt().coerceAtLeast(0)
-        // Use GPS course bearing automatically when vehicle speed > 5 km/h;
-        // when slow/stationary, keep hardware compass bearing.
         val bearing = if (speedKmh > 5 && location.hasBearing()) {
             CardinalDirection.normalizeBearing(location.bearing)
         } else {
@@ -144,9 +183,11 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
             isSimulated = false
         )
         evaluateTelemetry(telemetry, emitVoice = true)
-    }
 
-    // ==================== COMPASS SENSOR & ORIENTATION MODES ====================
+        if (_uiState.value.preferences.overpassScanEnabled && !_uiState.value.isScanningOverpass) {
+            scanOverpassAroundCurrent(forceRefresh = false)
+        }
+    }
 
     fun onHardwareCompassAvailability(available: Boolean) {
         _uiState.update { it.copy(hasHardwareCompass = available) }
@@ -158,9 +199,7 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
 
     fun onHardwareCompassHeading(degrees: Float) {
         val state = _uiState.value
-        if (!state.compassSensorEnabled) return
-        if (state.telemetry.isSimulated) return
-        // When driving faster than 5 km/h, GPS course bearing takes precedence over magnetic compass
+        if (!state.compassSensorEnabled || state.telemetry.isSimulated) return
         if (state.telemetry.hasGpsFix && state.telemetry.speedKmh > 5) return
 
         val normalized = CardinalDirection.normalizeBearing(degrees)
@@ -180,8 +219,8 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         val state = _uiState.value
         val context = getApplication<Application>()
         val isTiltedNorthUp = state.orientationMode == MapOrientationMode.NORTH_UP &&
-            kotlin.math.abs(state.mapBearingDegrees) > 2f &&
-            kotlin.math.abs(state.mapBearingDegrees - 360f) > 2f
+            abs(state.mapBearingDegrees) > 2f &&
+            abs(state.mapBearingDegrees - 360f) > 2f
 
         if (state.orientationMode == MapOrientationMode.HEADING_UP || isTiltedNorthUp) {
             _uiState.update {
@@ -218,15 +257,132 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
+    // ==================== OVERPASS API SCANNER (OSM) ====================
+
+    fun toggleOverpassScan() {
+        val next = !_uiState.value.preferences.overpassScanEnabled
+        viewModelScope.launch { preferencesRepository.setOverpassScanEnabled(next) }
+    }
+
+    fun setOverpassScanEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setOverpassScanEnabled(enabled) }
+    }
+
+    fun scanOverpassAroundCurrent(forceRefresh: Boolean = true) {
+        overpassJob?.cancel()
+        val center = _uiState.value.activeRoute?.polylinePoints?.let { pts ->
+            pts.getOrNull(pts.size / 2)
+        } ?: _uiState.value.telemetry.coordinate
+
+        overpassJob = viewModelScope.launch {
+            val context = getApplication<Application>()
+            _uiState.update { it.copy(isScanningOverpass = true) }
+            if (forceRefresh) {
+                emitToast(context.getString(R.string.overpass_scanning_toast))
+            }
+
+            val result = overpassService.fetchNearbySignalsAndCameras(
+                center = center,
+                radiusMeters = 2000,
+                forceRefresh = forceRefresh
+            )
+            result.fold(
+                onSuccess = { fetched ->
+                    _uiState.update { state ->
+                        rebuildMergedPoints(
+                            state.copy(
+                                isScanningOverpass = false,
+                                overpassAlertPoints = fetched
+                            )
+                        )
+                    }
+                    if (forceRefresh) {
+                        emitToast(context.getString(R.string.overpass_loaded_toast, fetched.size))
+                    }
+                },
+                onFailure = {
+                    _uiState.update { it.copy(isScanningOverpass = false) }
+                    if (forceRefresh) {
+                        emitToast(context.getString(R.string.overpass_error_toast))
+                    }
+                }
+            )
+        }
+    }
+
+    // ==================== PERSONAL CUSTOM POINTS & JSON BACKUP ====================
+
+    fun addCustomAlertPoint(
+        type: AlertType,
+        customName: String,
+        speedLimitKmh: Int,
+        coordinate: GeoCoordinate = _uiState.value.telemetry.coordinate
+    ) {
+        val context = getApplication<Application>()
+        val cleanName = customName.trim().ifBlank { context.getString(type.titleRes) }
+        val newPoint = AlertPoint(
+            id = "user_${System.currentTimeMillis()}",
+            name = cleanName,
+            roadName = String.format("%.4f, %.4f", coordinate.lat, coordinate.lng),
+            lat = coordinate.lat,
+            lng = coordinate.lng,
+            type = type,
+            speedLimitKmh = speedLimitKmh.coerceIn(30, 120),
+            alertRadiusMeters = if (type.isHighPriorityDanger) 350f else 250f,
+            source = AlertSource.USER_CUSTOM
+        )
+        val updatedList = _uiState.value.customAlertPoints + newPoint
+        viewModelScope.launch {
+            preferencesRepository.saveCustomPoints(updatedList)
+            emitToast(context.getString(R.string.report_saved_toast))
+        }
+        _uiState.update {
+            it.copy(
+                selectedPoint = newPoint,
+                cameraFocusTarget = CameraFocusTarget(coordinate = coordinate, zoom = 17.0f)
+            )
+        }
+    }
+
+    fun deleteCustomAlertPoint(pointId: String) {
+        val context = getApplication<Application>()
+        val updated = _uiState.value.customAlertPoints.filterNot { it.id == pointId }
+        viewModelScope.launch {
+            preferencesRepository.saveCustomPoints(updated)
+            emitToast(context.getString(R.string.report_deleted_toast))
+        }
+        _uiState.update {
+            if (it.selectedPoint?.id == pointId) it.copy(selectedPoint = null) else it
+        }
+    }
+
+    fun buildExportJson(): String {
+        return AlertPreferencesRepository.serializeCustomPointsJson(_uiState.value.customAlertPoints)
+    }
+
+    fun importCustomPointsFromJson(rawJson: String) {
+        val context = getApplication<Application>()
+        val imported = AlertPreferencesRepository.parseCustomPointsJson(rawJson)
+        if (imported.isEmpty()) {
+            emitToast(context.getString(R.string.backup_io_error))
+            return
+        }
+        val existingIds = _uiState.value.customAlertPoints.map { it.id }.toSet()
+        val merged = _uiState.value.customAlertPoints + imported.filterNot { it.id in existingIds }
+        viewModelScope.launch {
+            preferencesRepository.saveCustomPoints(merged)
+            emitToast(context.getString(R.string.backup_import_success, imported.size))
+        }
+    }
+
+    fun showToastMessage(message: String) {
+        emitToast(message)
+    }
+
     // ==================== ADDRESS SEARCH (PHOTON / NOMINATIM) ====================
 
     fun onSearchQueryChanged(query: String) {
-        _uiState.update {
-            it.copy(
-                searchQuery = query,
-                searchErrorRes = null
-            )
-        }
+        _uiState.update { it.copy(searchQuery = query, searchErrorRes = null) }
         searchJob?.cancel()
 
         val trimmed = query.trim()
@@ -238,16 +394,11 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         searchJob = viewModelScope.launch {
             delay(350L)
             _uiState.update { it.copy(isSearching = true, searchErrorRes = null) }
-            val biasCenter = _uiState.value.telemetry.coordinate
-            val result = navigationService.searchPlaces(trimmed, biasCenter)
+            val result = navigationService.searchPlaces(trimmed, _uiState.value.telemetry.coordinate)
             result.fold(
                 onSuccess = { list ->
                     _uiState.update {
-                        it.copy(
-                            isSearching = false,
-                            searchSuggestions = list,
-                            searchErrorRes = null
-                        )
+                        it.copy(isSearching = false, searchSuggestions = list, searchErrorRes = null)
                     }
                 },
                 onFailure = {
@@ -290,13 +441,8 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
                 selectedPoint = null
             )
         }
-        calculateRouteTo(
-            destination = suggestion.coordinate,
-            destinationName = suggestion.title
-        )
+        calculateRoutesTo(destination = suggestion.coordinate, destinationName = suggestion.title)
     }
-
-    // ==================== LONG-PRESS PIN & VEHICLE PROFILE ====================
 
     fun onMapLongPressed(coordinate: GeoCoordinate) {
         val context = getApplication<Application>()
@@ -311,20 +457,18 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
             )
         }
         emitToast(context.getString(R.string.toast_pinned_destination))
+        calculateRoutesTo(destination = coordinate, destinationName = fallbackLabel)
 
-        calculateRouteTo(destination = coordinate, destinationName = fallbackLabel)
-
-        // Resolve human-readable Vietnamese street address via Nominatim reverse geocoding
         viewModelScope.launch {
             val resolvedAddress = navigationService.reverseGeocode(coordinate) ?: return@launch
             _uiState.update { state ->
-                val updatedRoute = state.activeRoute?.let { r ->
+                val updatedRoutes = state.alternativeRoutes.map { r ->
                     if (r.destination == coordinate) r.copy(destinationName = resolvedAddress) else r
                 }
                 state.copy(
                     pinnedDestinationName = resolvedAddress,
                     searchQuery = resolvedAddress,
-                    activeRoute = updatedRoute
+                    alternativeRoutes = updatedRoutes
                 )
             }
         }
@@ -332,7 +476,7 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
 
     fun navigateToAlertPoint(point: AlertPoint) {
         _uiState.update { it.copy(selectedPoint = null) }
-        calculateRouteTo(destination = point.coordinate, destinationName = point.name)
+        calculateRoutesTo(destination = point.coordinate, destinationName = point.name)
     }
 
     fun setVehicleProfile(profile: VehicleProfile) {
@@ -340,7 +484,7 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         _uiState.update { it.copy(vehicleProfile = profile) }
         val existingRoute = _uiState.value.activeRoute
         if (existingRoute != null) {
-            calculateRouteTo(
+            calculateRoutesTo(
                 destination = existingRoute.destination,
                 destinationName = existingRoute.destinationName,
                 autoStart = _uiState.value.navigationPhase == NavigationPhase.NAVIGATING
@@ -348,16 +492,16 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
-    // ==================== OSRM ROUTING & DEMO ROUTE ====================
+    // ==================== MULTI-ROUTE OSRM (UP TO 3 ALTERNATIVES) ====================
 
     fun requestDemoCorridorRoute() {
-        calculateRouteTo(
+        calculateRoutesTo(
             destination = AlertPointsRepository.demoDestination,
             destinationName = AlertPointsRepository.DEMO_DESTINATION_NAME
         )
     }
 
-    fun calculateRouteTo(
+    fun calculateRoutesTo(
         destination: GeoCoordinate,
         destinationName: String,
         autoStart: Boolean = false
@@ -378,7 +522,7 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         }
 
         routeJob = viewModelScope.launch {
-            val result = navigationService.fetchRoute(
+            val result = navigationService.fetchRoutes(
                 origin = origin,
                 destination = destination,
                 destinationName = destinationName,
@@ -386,20 +530,19 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
             )
 
             result.fold(
-                onSuccess = { rawRoute ->
-                    val corridorIds = findCorridorAlertIds(
-                        rawRoute.polylinePoints,
-                        _uiState.value.visibleAlertPoints
-                    )
-                    val route = rawRoute.copy(corridorAlertIds = corridorIds)
-                    applyCalculatedRoute(route, autoStart = autoStart)
+                onSuccess = { rawRoutes ->
+                    val visible = _uiState.value.visibleAlertPoints
+                    val enriched = rawRoutes.map { attachCorridorAlerts(it, visible) }
+                    applyCalculatedRoutes(enriched, autoStart = autoStart)
+                    if (_uiState.value.preferences.overpassScanEnabled) {
+                        scanOverpassAroundCurrent(forceRefresh = false)
+                    }
                 },
                 onFailure = {
                     val context = getApplication<Application>()
-                    // Fallback to direct/demo corridor if demo destination requested while offline
                     if (destination == AlertPointsRepository.demoDestination) {
-                        val fallbackRoute = buildOfflineDemoRoute(profile)
-                        applyCalculatedRoute(fallbackRoute, autoStart = autoStart)
+                        val fallback = listOf(buildOfflineDemoRoute(profile))
+                        applyCalculatedRoutes(fallback, autoStart = autoStart)
                     } else {
                         _uiState.update { it.copy(isCalculatingRoute = false) }
                         emitToast(context.getString(R.string.toast_route_error))
@@ -409,27 +552,30 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
-    private fun applyCalculatedRoute(route: NavigationRoute, autoStart: Boolean) {
+    private fun applyCalculatedRoutes(routes: List<NavigationRoute>, autoStart: Boolean) {
+        if (routes.isEmpty()) return
         val context = getApplication<Application>()
         activeStepIndex = 0
         spokenStepThresholds.clear()
 
-        val initialInstruction = buildTurnInstruction(
-            route = route,
-            currentCoord = _uiState.value.telemetry.coordinate
-        )
+        val primary = routes.first()
+        val initialInstruction = buildTurnInstruction(primary, _uiState.value.telemetry.coordinate)
+        val allBoundsPoints = routes.flatMap { it.polylinePoints }
 
         _uiState.update {
             it.copy(
                 isCalculatingRoute = false,
-                activeRoute = route,
-                pinnedDestination = route.destination,
-                pinnedDestinationName = route.destinationName,
+                alternativeRoutes = routes,
+                selectedRouteIndex = 0,
+                pinnedDestination = primary.destination,
+                pinnedDestinationName = primary.destinationName,
                 navigationPhase = if (autoStart) NavigationPhase.NAVIGATING else NavigationPhase.ROUTE_PREVIEW,
                 activeTurnInstruction = initialInstruction,
                 followVehicle = autoStart,
+                orientationMode = if (autoStart) MapOrientationMode.HEADING_UP else MapOrientationMode.NORTH_UP,
+                mapBearingDegrees = if (autoStart) it.telemetry.bearing else 0f,
                 cameraBoundsTarget = if (!autoStart) {
-                    CameraBoundsTarget(points = route.polylinePoints)
+                    CameraBoundsTarget(points = allBoundsPoints)
                 } else {
                     it.cameraBoundsTarget
                 },
@@ -445,10 +591,44 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
             )
         }
 
-        emitToast(context.getString(R.string.toast_route_drawn, route.destinationName))
+        emitToast(context.getString(R.string.toast_route_drawn, routes.size, primary.destinationName))
     }
 
-    // ==================== NAVIGATION CONTROLS ====================
+    fun selectAlternativeRoute(index: Int) {
+        val routes = _uiState.value.alternativeRoutes
+        if (index !in routes.indices || index == _uiState.value.selectedRouteIndex) return
+        val chosen = routes[index]
+        activeStepIndex = 0
+        spokenStepThresholds.clear()
+        val instruction = buildTurnInstruction(chosen, _uiState.value.telemetry.coordinate)
+        _uiState.update {
+            it.copy(
+                selectedRouteIndex = index,
+                activeTurnInstruction = instruction
+            )
+        }
+    }
+
+    fun returnToRouteSelection() {
+        stopSafetySimulationInternal(resetSpeed = true)
+        val routes = _uiState.value.alternativeRoutes
+        if (routes.isEmpty()) {
+            endNavigationAndClearRoute()
+            return
+        }
+        val allPts = routes.flatMap { it.polylinePoints }
+        _uiState.update {
+            it.copy(
+                navigationPhase = NavigationPhase.ROUTE_PREVIEW,
+                followVehicle = false,
+                orientationMode = MapOrientationMode.NORTH_UP,
+                mapBearingDegrees = 0f,
+                cameraBoundsTarget = CameraBoundsTarget(points = allPts)
+            )
+        }
+    }
+
+    // ==================== NAVIGATION CONTROLS & SIMULATION ====================
 
     fun startNavigation() {
         val route = _uiState.value.activeRoute ?: return
@@ -499,7 +679,8 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         val context = getApplication<Application>()
         _uiState.update {
             it.copy(
-                activeRoute = null,
+                alternativeRoutes = emptyList(),
+                selectedRouteIndex = 0,
                 pinnedDestination = null,
                 pinnedDestinationName = null,
                 navigationPhase = NavigationPhase.IDLE,
@@ -511,8 +692,6 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         emitToast(context.getString(R.string.toast_route_cleared))
     }
 
-    // ==================== SAFETY SIMULATION ALONG ACTIVE ROUTE ====================
-
     fun toggleSafetySimulation() {
         if (_uiState.value.telemetry.isSimulated) {
             stopSafetySimulationInternal(resetSpeed = true)
@@ -523,27 +702,22 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         if (currentRoute != null && currentRoute.polylinePoints.size >= 2) {
             startRouteSimulation(currentRoute)
         } else {
-            // Build an OSRM route along the Cộng Hòa -> Tân Sơn Nhất corridor and simulate along it
             viewModelScope.launch {
                 _uiState.update { it.copy(isCalculatingRoute = true) }
                 val origin = AlertPointsRepository.demoRouteWaypoints.first()
                 val dest = AlertPointsRepository.demoDestination
                 val profile = _uiState.value.vehicleProfile
-                val fetched = navigationService.fetchRoute(
+                val fetched = navigationService.fetchRoutes(
                     origin = origin,
                     destination = dest,
                     destinationName = AlertPointsRepository.DEMO_DESTINATION_NAME,
                     vehicleProfile = profile
-                ).getOrElse { buildOfflineDemoRoute(profile) }
+                ).getOrElse { listOf(buildOfflineDemoRoute(profile)) }
 
-                val routeWithCorridor = fetched.copy(
-                    corridorAlertIds = findCorridorAlertIds(
-                        fetched.polylinePoints,
-                        _uiState.value.visibleAlertPoints
-                    )
-                )
-                applyCalculatedRoute(routeWithCorridor, autoStart = true)
-                startRouteSimulation(routeWithCorridor)
+                val visible = _uiState.value.visibleAlertPoints
+                val enriched = fetched.map { attachCorridorAlerts(it, visible) }
+                applyCalculatedRoutes(enriched, autoStart = true)
+                startRouteSimulation(enriched.first())
             }
         }
     }
@@ -565,7 +739,6 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
             )
         }
 
-        // Speak the initial cardinal-direction departure instruction when simulation starts
         val initialStep = route.steps.firstOrNull()
         if (_uiState.value.preferences.voiceAlertsEnabled && initialStep != null) {
             val context = getApplication<Application>()
@@ -574,7 +747,13 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
                 step = initialStep,
                 forSpeech = true
             )
-            emitVoice(VoiceAnnouncement(key = "sim_depart_${route.destinationName}", message = departText, priority = 1))
+            emitVoice(
+                VoiceAnnouncement(
+                    key = "sim_depart_${route.destinationName}",
+                    message = departText,
+                    priority = 1
+                )
+            )
         }
 
         simulationJob = viewModelScope.launch {
@@ -582,14 +761,12 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
             while (isActive && idx < smoothTrack.lastIndex) {
                 val current = smoothTrack[idx]
                 val next = smoothTrack[min(idx + 1, smoothTrack.lastIndex)]
-                val bearing = computeBearing(current, next)
+                val bearing = CardinalDirection.computeBearing(current, next)
 
-                // Realistic urban driving speed that gently fluctuates so drivers can safely preview
-                // both turn-by-turn guidance and speed camera / overspeed warnings.
                 val phaseMod = idx % 24
                 val speedKmh = when {
                     idx >= smoothTrack.lastIndex - 3 -> 20
-                    phaseMod in 9..13 -> 55
+                    phaseMod in 9..13 -> 56
                     else -> 44 + (idx % 5)
                 }
 
@@ -606,7 +783,6 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
                 delay(420L)
             }
 
-            // Final arrival point
             if (isActive) {
                 val end = smoothTrack.last()
                 evaluateTelemetry(
@@ -637,7 +813,7 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
-    // ==================== CORE TELEMETRY, CORRIDOR ALERTS & TURN-BY-TURN ====================
+    // ==================== SPEED-ADAPTIVE ALERTS & TURN-BY-TURN ====================
 
     private fun evaluateTelemetry(telemetry: DrivingTelemetry, emitVoice: Boolean) {
         val state = _uiState.value
@@ -645,7 +821,14 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         val route = state.activeRoute
         val corridorIds = route?.corridorAlertIds.orEmpty()
 
-        // 1. Evaluate nearby speed cameras / no-stopping / speed zones (prioritizing points along route)
+        // Speed-adaptive base warning radius:
+        // < 40 km/h -> 180m (150-200m), 40..70 km/h -> 350m (300-400m), > 70 km/h -> 600m (500-700m)
+        val speedAdaptiveBaseMeters = when {
+            telemetry.speedKmh < 40 -> 180f
+            telemetry.speedKmh <= 70 -> 350f
+            else -> 600f
+        }
+
         var nearestPoint: AlertPoint? = null
         var minWeightedDist = Float.MAX_VALUE
         var actualMinDist = Float.MAX_VALUE
@@ -653,16 +836,15 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
 
         for (point in state.visibleAlertPoints) {
             val dist = distanceMeters(telemetry.coordinate, point.coordinate)
-            val effectiveRadius = point.alertRadiusMeters * radiusMultiplier
-            if (dist <= effectiveRadius) {
+            val dynamicRadius = max(point.alertRadiusMeters * 0.7f, speedAdaptiveBaseMeters) * radiusMultiplier
+            if (dist <= dynamicRadius) {
                 val isCorridor = point.id in corridorIds
-                // Favor points on the active route corridor when navigating
-                val weightedDist = if (isCorridor) dist * 0.7f else dist
+                val weightedDist = if (isCorridor) dist * 0.65f else dist
                 if (weightedDist < minWeightedDist) {
                     minWeightedDist = weightedDist
                     actualMinDist = dist
                     nearestPoint = point
-                    nearestRadius = effectiveRadius
+                    nearestRadius = dynamicRadius
                 }
             }
         }
@@ -676,10 +858,15 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
             )
         }
 
-        val newSpeedLimit = nearestPoint?.speedLimitKmh ?: DEFAULT_SPEED_LIMIT_KMH
+        val newSpeedLimit = when {
+            nearestPoint == null -> DEFAULT_SPEED_LIMIT_KMH
+            nearestPoint.type == AlertType.END_RESTRICTIONS ||
+                nearestPoint.type == AlertType.RESIDENTIAL_EXIT -> 80
+            else -> nearestPoint.speedLimitKmh
+        }
         val overspeeding = telemetry.speedKmh > newSpeedLimit
 
-        // 2. Evaluate Turn-by-Turn Navigation progress when navigating
+        // Turn-by-turn evaluation
         var updatedPhase = state.navigationPhase
         var turnInstruction = state.activeTurnInstruction
         var navVoice: VoiceAnnouncement? = null
@@ -702,27 +889,28 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
                     navVoice = VoiceAnnouncement(
                         key = arrivalKey,
                         message = context.getString(R.string.nav_arrived_tts, route.destinationName),
+                        playDangerBeep = false,
                         priority = 2
                     )
                 }
             } else {
                 advanceStepIndexIfNeeded(route, telemetry.coordinate)
                 turnInstruction = buildTurnInstruction(route, telemetry.coordinate)
-
                 if (emitVoice && turnInstruction != null) {
                     navVoice = evaluateTurnVoiceAnnouncement(turnInstruction)
                 }
             }
         }
 
-        // 3. Fuse Voice Announcements (Overspeed > Traffic Camera Alert > Turn-by-Turn Guidance)
+        // Fuse Audio Beep + Voice Announcements (Overspeed > Danger Camera > General Alert > Turn)
         var announcement: VoiceAnnouncement? = state.pendingVoiceAnnouncement
-        if (emitVoice && state.preferences.voiceAlertsEnabled) {
+        if (emitVoice && (state.preferences.voiceAlertsEnabled || state.preferences.beepAlertsEnabled)) {
             val context = getApplication<Application>()
             val safetyVoice = when {
                 overspeeding -> buildAlertVoiceIfEligible(
                     key = "overspeed_$newSpeedLimit",
                     message = context.getString(R.string.tts_overspeed, newSpeedLimit),
+                    playBeep = state.preferences.beepAlertsEnabled,
                     priority = 3
                 )
                 activeAlert != null -> {
@@ -734,6 +922,8 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
                             activeAlert.distanceMeters,
                             typeTitle
                         ),
+                        playBeep = state.preferences.beepAlertsEnabled &&
+                            activeAlert.point.type.isHighPriorityDanger,
                         priority = 2
                     )
                 }
@@ -742,7 +932,7 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
 
             if (safetyVoice != null) {
                 announcement = safetyVoice
-            } else if (navVoice != null) {
+            } else if (navVoice != null && state.preferences.voiceAlertsEnabled) {
                 announcement = navVoice
             }
         }
@@ -770,7 +960,6 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         val steps = route.steps
         if (steps.isEmpty()) return
 
-        // Move past the initial depart step once moving toward step 1
         if (activeStepIndex == 0 && steps.size > 1) {
             val distToDepart = distanceMeters(coord, steps[0].maneuverLocation)
             val distToNext = distanceMeters(coord, steps[1].maneuverLocation)
@@ -780,8 +969,7 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         }
 
         while (activeStepIndex < steps.lastIndex) {
-            val currentManeuver = steps[activeStepIndex].maneuverLocation
-            val distToCurrent = distanceMeters(coord, currentManeuver)
+            val distToCurrent = distanceMeters(coord, steps[activeStepIndex].maneuverLocation)
             if (distToCurrent <= 28f) {
                 activeStepIndex++
             } else {
@@ -800,7 +988,6 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         val safeIndex = activeStepIndex.coerceIn(0, steps.lastIndex)
         val currentStep = steps[safeIndex]
         val nextStep = steps.getOrNull(safeIndex + 1)
-
         val distToManeuver = distanceMeters(currentCoord, currentStep.maneuverLocation).toInt()
 
         var remainingDist = distToManeuver.toDouble()
@@ -815,7 +1002,6 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
             remainingDur += steps[i].durationSeconds
         }
 
-        // Clamp remaining values so they never exceed total route metrics
         remainingDist = remainingDist.coerceAtMost(route.totalDistanceMeters)
         remainingDur = remainingDur.coerceIn(30.0, max(30.0, route.totalDurationSeconds))
 
@@ -850,12 +1036,13 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         )
         val spokenDist = OsmNavigationService.formatSpokenDistance(dist)
         val message = context.getString(R.string.tts_nav_step, spokenDist, instructionText)
-        return VoiceAnnouncement(key = token, message = message, priority = 1)
+        return VoiceAnnouncement(key = token, message = message, playDangerBeep = false, priority = 1)
     }
 
     private fun buildAlertVoiceIfEligible(
         key: String,
         message: String,
+        playBeep: Boolean,
         priority: Int
     ): VoiceAnnouncement? {
         val now = System.currentTimeMillis()
@@ -867,6 +1054,7 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         return VoiceAnnouncement(
             key = key,
             message = message,
+            playDangerBeep = playBeep,
             priority = priority,
             timestampMs = now
         )
@@ -888,7 +1076,7 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         _uiState.update { it.copy(pendingToastMessage = null) }
     }
 
-    // ==================== MAP CAMERA & PREFERENCES ====================
+    // ==================== CAMERA & PREFERENCES ====================
 
     fun selectAlertPoint(point: AlertPoint?) {
         _uiState.update { state ->
@@ -896,11 +1084,7 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
                 selectedPoint = point,
                 followVehicle = if (point != null) false else state.followVehicle,
                 cameraFocusTarget = point?.let {
-                    CameraFocusTarget(
-                        coordinate = it.coordinate,
-                        zoom = 17.2f,
-                        bearing = 0f
-                    )
+                    CameraFocusTarget(coordinate = it.coordinate, zoom = 17.2f, bearing = 0f)
                 } ?: state.cameraFocusTarget
             )
         }
@@ -936,6 +1120,10 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         viewModelScope.launch { preferencesRepository.setVoiceAlertsEnabled(enabled) }
     }
 
+    fun setBeepAlertsEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setBeepAlertsEnabled(enabled) }
+    }
+
     fun setAutoPipEnabled(enabled: Boolean) {
         viewModelScope.launch { preferencesRepository.setAutoPipEnabled(enabled) }
     }
@@ -948,19 +1136,31 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         viewModelScope.launch { preferencesRepository.setRadiusMultiplier(multiplier) }
     }
 
-    fun toggleAlertType(type: AlertType) {
-        viewModelScope.launch { preferencesRepository.toggleAlertType(type) }
+    fun toggleAlertGroup(group: AlertFilterGroup) {
+        viewModelScope.launch { preferencesRepository.toggleAlertGroup(group) }
     }
 
     fun distanceFromCurrentMeters(point: AlertPoint): Float {
         return distanceMeters(_uiState.value.telemetry.coordinate, point.coordinate)
     }
 
+    private fun attachCorridorAlerts(
+        route: NavigationRoute,
+        points: List<AlertPoint>
+    ): NavigationRoute {
+        val corridorIds = findCorridorAlertIds(route.polylinePoints, points)
+        val cameraCount = points.count { it.id in corridorIds && it.type.group == AlertFilterGroup.CAMERA }
+        return route.copy(
+            corridorAlertIds = corridorIds,
+            corridorCameraCount = cameraCount
+        )
+    }
+
     private fun buildOfflineDemoRoute(profile: VehicleProfile): NavigationRoute {
         val pts = AlertPointsRepository.demoRouteWaypoints
         val totalDist = computePolylineDistanceMeters(pts)
-        val bearing0 = computeBearing(pts.first(), pts[3])
-        val bearing1 = computeBearing(pts[3], pts.last())
+        val bearing0 = CardinalDirection.computeBearing(pts.first(), pts[3])
+        val bearing1 = CardinalDirection.computeBearing(pts[3], pts.last())
         val steps = listOf(
             NavigationStep(
                 index = 0,
@@ -989,16 +1189,18 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
                 maneuverLocation = pts.last()
             )
         )
-        return NavigationRoute(
+        val base = NavigationRoute(
+            routeIndex = 0,
+            summaryRoadName = "Đường Cộng Hòa - Trường Sơn",
             destinationName = AlertPointsRepository.DEMO_DESTINATION_NAME,
             destination = pts.last(),
             vehicleProfile = profile,
             polylinePoints = pts,
             steps = steps,
             totalDistanceMeters = totalDist,
-            totalDurationSeconds = 210.0,
-            corridorAlertIds = findCorridorAlertIds(pts, _uiState.value.visibleAlertPoints)
+            totalDurationSeconds = 210.0
         )
+        return attachCorridorAlerts(base, _uiState.value.visibleAlertPoints)
     }
 
     override fun onCleared() {
@@ -1006,6 +1208,7 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         searchJob?.cancel()
         routeJob?.cancel()
         simulationJob?.cancel()
+        overpassJob?.cancel()
     }
 
     companion object {
@@ -1059,9 +1262,7 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
                 val projX = ax + t * dx
                 val projY = ay + t * dy
                 val dist = sqrt((px - projX) * (px - projX) + (py - projY) * (py - projY))
-                if (dist < minDist) {
-                    minDist = dist
-                }
+                if (dist < minDist) minDist = dist
             }
             return minDist
         }
@@ -1097,16 +1298,6 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
                 }
             }
             return output
-        }
-
-        private fun computeBearing(from: GeoCoordinate, to: GeoCoordinate): Float {
-            val lat1 = Math.toRadians(from.lat)
-            val lat2 = Math.toRadians(to.lat)
-            val dLng = Math.toRadians(to.lng - from.lng)
-            val y = sin(dLng) * cos(lat2)
-            val x = cos(lat1) * sin(lat2) - sin(lat1) * cos(lat2) * cos(dLng)
-            val bearing = Math.toDegrees(atan2(y, x))
-            return ((bearing + 360.0) % 360.0).toFloat()
         }
     }
 }

@@ -3,22 +3,214 @@ package com.example.model
 import androidx.annotation.StringRes
 import com.example.R
 
+/**
+ * 5 filterable Vietnamese traffic alert groups for Settings & Sign Legend.
+ */
+enum class AlertFilterGroup(@StringRes val labelRes: Int) {
+    CAMERA(R.string.group_camera),
+    TRAFFIC_LIGHT(R.string.group_traffic_light),
+    SPEED_RESIDENTIAL(R.string.group_speed_residential),
+    PROHIBITION(R.string.group_prohibition),
+    HAZARD_INFRA(R.string.group_hazard_infra)
+}
+
+/**
+ * Comprehensive QCVN 41 Vietnamese road sign & traffic alert taxonomy.
+ */
 enum class AlertType(
+    val group: AlertFilterGroup,
+    val qcvnCode: String,
     @StringRes val titleRes: Int,
-    val defaultTitle: String
+    val defaultTitle: String,
+    val descriptionVi: String,
+    val isHighPriorityDanger: Boolean = false
 ) {
+    // 1. Nhóm Camera & Phạt nguội
     SPEED_CAMERA(
+        group = AlertFilterGroup.CAMERA,
+        qcvnCode = "CAM-TĐ",
         titleRes = R.string.alert_type_speed_camera,
-        defaultTitle = "Camera phạt nguội"
+        defaultTitle = "Camera phạt nguội tốc độ",
+        descriptionVi = "Camera tự động ghi hình xe chạy quá tốc độ cho phép",
+        isHighPriorityDanger = true
     ),
-    NO_STOPPING(
-        titleRes = R.string.alert_type_no_stopping,
-        defaultTitle = "Khu vực cấm dừng, cấm đỗ"
+    RED_LIGHT_CAMERA(
+        group = AlertFilterGroup.CAMERA,
+        qcvnCode = "CAM-ĐĐ",
+        titleRes = R.string.alert_type_red_light_camera,
+        defaultTitle = "Camera phạt nguội vượt đèn đỏ",
+        descriptionVi = "Camera giám sát hành vi vượt đèn tín hiệu tại ngã tư",
+        isHighPriorityDanger = true
     ),
+    LANE_CAMERA(
+        group = AlertFilterGroup.CAMERA,
+        qcvnCode = "CAM-LÀN",
+        titleRes = R.string.alert_type_lane_camera,
+        defaultTitle = "Camera phạt nguội lấn làn",
+        descriptionVi = "Giám sát lỗi đi sai làn đường, lấn vạch liền",
+        isHighPriorityDanger = true
+    ),
+    NO_STOP_CAMERA(
+        group = AlertFilterGroup.CAMERA,
+        qcvnCode = "CAM-ĐỖ",
+        titleRes = R.string.alert_type_no_stop_camera,
+        defaultTitle = "Camera phạt nguội cấm dừng đỗ",
+        descriptionVi = "Camera ghi hình phương tiện dừng hoặc đỗ sai quy định",
+        isHighPriorityDanger = true
+    ),
+    MOBILE_RADAR(
+        group = AlertFilterGroup.CAMERA,
+        qcvnCode = "RADAR",
+        titleRes = R.string.alert_type_mobile_radar,
+        defaultTitle = "Điểm thường bắn tốc độ lưu động",
+        descriptionVi = "Khu vực CSGT thường xuyên kiểm tra tốc độ lưu động",
+        isHighPriorityDanger = true
+    ),
+
+    // 2. Nhóm Tốc độ & Khu dân cư
     SPEED_ZONE(
+        group = AlertFilterGroup.SPEED_RESIDENTIAL,
+        qcvnCode = "P.127",
         titleRes = R.string.alert_type_speed_zone,
-        defaultTitle = "Biển giới hạn tốc độ"
+        defaultTitle = "Biển giới hạn tốc độ",
+        descriptionVi = "Tốc độ tối đa cho phép (30–120 km/h) theo quy định P.127"
+    ),
+    END_RESTRICTIONS(
+        group = AlertFilterGroup.SPEED_RESIDENTIAL,
+        qcvnCode = "DP.134",
+        titleRes = R.string.alert_type_end_restrictions,
+        defaultTitle = "Hết hạn chế tốc độ / mọi lệnh cấm",
+        descriptionVi = "Biển DP.134 / DP.135 báo hết hiệu lực giới hạn tốc độ trước đó"
+    ),
+    RESIDENTIAL_ENTER(
+        group = AlertFilterGroup.SPEED_RESIDENTIAL,
+        qcvnCode = "R.420",
+        titleRes = R.string.alert_type_residential_enter,
+        defaultTitle = "Vào khu đông dân cư",
+        descriptionVi = "Biển R.420 — giảm tốc độ theo quy định nội đô (50–60 km/h)"
+    ),
+    RESIDENTIAL_EXIT(
+        group = AlertFilterGroup.SPEED_RESIDENTIAL,
+        qcvnCode = "R.421",
+        titleRes = R.string.alert_type_residential_exit,
+        defaultTitle = "Hết khu đông dân cư",
+        descriptionVi = "Biển R.421 — kết thúc đoạn đường trong khu đông dân cư"
+    ),
+
+    // 3. Nhóm Biển Cấm & Hiệu lệnh quan trọng
+    NO_STOPPING(
+        group = AlertFilterGroup.PROHIBITION,
+        qcvnCode = "P.130",
+        titleRes = R.string.alert_type_no_stopping,
+        defaultTitle = "Cấm dừng và cấm đỗ xe",
+        descriptionVi = "Biển P.130 — cấm tất cả xe cơ giới dừng và đỗ"
+    ),
+    NO_PARKING(
+        group = AlertFilterGroup.PROHIBITION,
+        qcvnCode = "P.131a",
+        titleRes = R.string.alert_type_no_parking,
+        defaultTitle = "Cấm đỗ xe",
+        descriptionVi = "Biển P.131a — cấm đỗ xe nhưng được dừng nhanh đúng quy định"
+    ),
+    NO_OVERTAKING(
+        group = AlertFilterGroup.PROHIBITION,
+        qcvnCode = "P.125",
+        titleRes = R.string.alert_type_no_overtaking,
+        defaultTitle = "Cấm vượt",
+        descriptionVi = "Biển P.125 — cấm các xe cơ giới vượt nhau trên đoạn đường này"
+    ),
+    NO_LEFT_TURN(
+        group = AlertFilterGroup.PROHIBITION,
+        qcvnCode = "P.123a",
+        titleRes = R.string.alert_type_no_left_turn,
+        defaultTitle = "Cấm rẽ trái",
+        descriptionVi = "Biển P.123a — cấm rẽ trái tại giao lộ phía trước"
+    ),
+    NO_RIGHT_TURN(
+        group = AlertFilterGroup.PROHIBITION,
+        qcvnCode = "P.123b",
+        titleRes = R.string.alert_type_no_right_turn,
+        defaultTitle = "Cấm rẽ phải",
+        descriptionVi = "Biển P.123b — cấm rẽ phải tại giao lộ phía trước"
+    ),
+    NO_UTURN(
+        group = AlertFilterGroup.PROHIBITION,
+        qcvnCode = "P.124a",
+        titleRes = R.string.alert_type_no_uturn,
+        defaultTitle = "Cấm quay đầu xe",
+        descriptionVi = "Biển P.124a — cấm các loại xe quay đầu theo kiểu chữ U"
+    ),
+    NO_ENTRY(
+        group = AlertFilterGroup.PROHIBITION,
+        qcvnCode = "P.102",
+        titleRes = R.string.alert_type_no_entry,
+        defaultTitle = "Cấm đi ngược chiều",
+        descriptionVi = "Biển P.102 — đường một chiều, cấm đi vào theo hướng đặt biển"
+    ),
+    NO_VEHICLE_BY_HOUR(
+        group = AlertFilterGroup.PROHIBITION,
+        qcvnCode = "P.103",
+        titleRes = R.string.alert_type_no_vehicle_hour,
+        defaultTitle = "Cấm xe máy / ô tô theo giờ",
+        descriptionVi = "Đường hạn chế xe máy hoặc ô tô vào khung giờ cao điểm"
+    ),
+
+    // 4. Nhóm Đèn đỏ, Nguy hiểm & Hạ tầng
+    TRAFFIC_LIGHT(
+        group = AlertFilterGroup.TRAFFIC_LIGHT,
+        qcvnCode = "W.209",
+        titleRes = R.string.alert_type_traffic_light,
+        defaultTitle = "Nút giao có đèn tín hiệu",
+        descriptionVi = "Biển W.209 — chú ý giảm tốc độ khi đến gần ngã tư đèn đỏ"
+    ),
+    DANGEROUS_INTERSECTION(
+        group = AlertFilterGroup.HAZARD_INFRA,
+        qcvnCode = "W.207",
+        titleRes = R.string.alert_type_intersection,
+        defaultTitle = "Giao lộ nguy hiểm",
+        descriptionVi = "Biển W.207 — giao nhau với đường không ưu tiên, cần quan sát kỹ"
+    ),
+    SHARP_CURVE(
+        group = AlertFilterGroup.HAZARD_INFRA,
+        qcvnCode = "W.201",
+        titleRes = R.string.alert_type_sharp_curve,
+        defaultTitle = "Khúc cua gấp nguy hiểm",
+        descriptionVi = "Biển W.201 — đường cong vòng nguy hiểm, giảm tốc độ"
+    ),
+    SCHOOL_ZONE(
+        group = AlertFilterGroup.HAZARD_INFRA,
+        qcvnCode = "W.225",
+        titleRes = R.string.alert_type_school_zone,
+        defaultTitle = "Khu vực trường học / trẻ em",
+        descriptionVi = "Biển W.225 — chú ý học sinh băng qua đường"
+    ),
+    TOLL_BOT(
+        group = AlertFilterGroup.HAZARD_INFRA,
+        qcvnCode = "BOT",
+        titleRes = R.string.alert_type_toll_bot,
+        defaultTitle = "Trạm thu phí BOT",
+        descriptionVi = "Trạm thu phí không dừng ETC phía trước, chú ý tốc độ vào làn"
+    ),
+    TUNNEL_OVERPASS(
+        group = AlertFilterGroup.HAZARD_INFRA,
+        qcvnCode = "HẦM",
+        titleRes = R.string.alert_type_tunnel_overpass,
+        defaultTitle = "Hầm chui / Cầu vượt",
+        descriptionVi = "Chú ý bật đèn chiếu gần và giữ tốc độ ổn định qua hầm / cầu vượt"
+    ),
+    CONGESTION_FLOOD(
+        group = AlertFilterGroup.HAZARD_INFRA,
+        qcvnCode = "CẢNH BÁO",
+        titleRes = R.string.alert_type_congestion_flood,
+        defaultTitle = "Điểm hay ùn tắc / ngập nước",
+        descriptionVi = "Khu vực thường xuyên đông xe giờ cao điểm hoặc ngập khi mưa lớn"
     )
+}
+
+enum class AlertSource {
+    DEFAULT,
+    OVERPASS_OSM,
+    USER_CUSTOM
 }
 
 enum class VehicleProfile(@StringRes val labelRes: Int) {
@@ -72,6 +264,8 @@ data class NavigationStep(
 )
 
 data class NavigationRoute(
+    val routeIndex: Int = 0,
+    val summaryRoadName: String = "",
     val destinationName: String,
     val destination: GeoCoordinate,
     val vehicleProfile: VehicleProfile,
@@ -79,7 +273,8 @@ data class NavigationRoute(
     val steps: List<NavigationStep>,
     val totalDistanceMeters: Double,
     val totalDurationSeconds: Double,
-    val corridorAlertIds: Set<String> = emptySet()
+    val corridorAlertIds: Set<String> = emptySet(),
+    val corridorCameraCount: Int = 0
 )
 
 data class ActiveTurnInstruction(
@@ -98,7 +293,8 @@ data class AlertPoint(
     val lng: Double,
     val type: AlertType,
     val speedLimitKmh: Int = 60,
-    val alertRadiusMeters: Float = 300f
+    val alertRadiusMeters: Float = 300f,
+    val source: AlertSource = AlertSource.DEFAULT
 ) {
     val coordinate: GeoCoordinate
         get() = GeoCoordinate(lat, lng)
@@ -124,10 +320,12 @@ data class DrivingTelemetry(
 
 data class AlertPreferences(
     val voiceAlertsEnabled: Boolean = true,
+    val beepAlertsEnabled: Boolean = true,
     val autoPipEnabled: Boolean = true,
     val darkMapEnabled: Boolean = true,
+    val overpassScanEnabled: Boolean = false,
     val radiusMultiplier: Float = 1.0f,
-    val enabledTypes: Set<AlertType> = AlertType.entries.toSet()
+    val enabledGroups: Set<AlertFilterGroup> = AlertFilterGroup.entries.toSet()
 )
 
 data class CameraFocusTarget(
@@ -145,6 +343,7 @@ data class CameraBoundsTarget(
 data class VoiceAnnouncement(
     val key: String,
     val message: String,
+    val playDangerBeep: Boolean = false,
     val priority: Int = 1,
     val timestampMs: Long = System.currentTimeMillis()
 )

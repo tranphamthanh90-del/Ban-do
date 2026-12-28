@@ -56,6 +56,45 @@ class MainActivity : ComponentActivity() {
                 viewModel.onLocationPermissionResult(granted)
             }
 
+            // Zero-permission Android Storage Access Framework JSON Export/Import
+            val exportJsonLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.CreateDocument("application/json")
+            ) { uri ->
+                if (uri == null) return@rememberLauncherForActivityResult
+                runCatching {
+                    val json = viewModel.buildExportJson()
+                    contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { writer ->
+                        writer.write(json)
+                    } ?: error("Cannot open output stream")
+                }.fold(
+                    onSuccess = {
+                        viewModel.showToastMessage(
+                            getString(R.string.backup_export_success, uiState.customAlertPoints.size)
+                        )
+                    },
+                    onFailure = {
+                        viewModel.showToastMessage(getString(R.string.backup_io_error))
+                    }
+                )
+            }
+
+            val importJsonLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument()
+            ) { uri ->
+                if (uri == null) return@rememberLauncherForActivityResult
+                runCatching {
+                    contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                        ?: error("Cannot open input stream")
+                }.fold(
+                    onSuccess = { rawJson ->
+                        viewModel.importCustomPointsFromJson(rawJson)
+                    },
+                    onFailure = {
+                        viewModel.showToastMessage(getString(R.string.backup_io_error))
+                    }
+                )
+            }
+
             // Check & request runtime location permissions once on launch
             LaunchedEffect(Unit) {
                 if (gpsLocationTracker.hasLocationPermission()) {
@@ -93,14 +132,18 @@ class MainActivity : ComponentActivity() {
                 updateAutoPipParams(uiState.preferences.autoPipEnabled)
             }
 
-            // Speak Vietnamese voice announcements with cooldown
+            // Speak Vietnamese voice announcements + danger beep with cooldown
             LaunchedEffect(uiState.pendingVoiceAnnouncement) {
                 val announcement = uiState.pendingVoiceAnnouncement ?: return@LaunchedEffect
+                val shouldBeep = announcement.playDangerBeep && uiState.preferences.beepAlertsEnabled
                 if (uiState.preferences.voiceAlertsEnabled) {
                     voiceAlertManager.speakWithCooldown(
                         alertKey = announcement.key,
-                        message = announcement.message
+                        message = announcement.message,
+                        playBeep = shouldBeep
                     )
+                } else if (shouldBeep) {
+                    voiceAlertManager.playDangerBeep()
                 }
                 viewModel.consumeVoiceAnnouncement()
             }
@@ -125,7 +168,13 @@ class MainActivity : ComponentActivity() {
                             )
                         )
                     },
-                    onEnterPipMode = { triggerPictureInPicture() }
+                    onEnterPipMode = { triggerPictureInPicture() },
+                    onExportCustomPoints = {
+                        exportJsonLauncher.launch("map_canh_bao_points.json")
+                    },
+                    onImportCustomPoints = {
+                        importJsonLauncher.launch(arrayOf("application/json", "text/plain"))
+                    }
                 )
             }
         }

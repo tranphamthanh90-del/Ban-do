@@ -24,14 +24,17 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.model.AlertFilterGroup
 import com.example.model.AlertPoint
-import com.example.model.AlertType
 import com.example.model.CameraBoundsTarget
 import com.example.model.CameraFocusTarget
 import com.example.model.CardinalDirection
 import com.example.model.DrivingTelemetry
 import com.example.model.GeoCoordinate
+import com.example.model.NavigationPhase
 import com.example.model.NavigationRoute
+import com.example.service.OsmNavigationService
+import com.example.ui.components.QcvnSignRenderer
 import org.osmdroid.config.Configuration
 import org.osmdroid.events.MapEventsReceiver
 import org.osmdroid.events.MapListener
@@ -50,13 +53,17 @@ import org.osmdroid.views.overlay.TilesOverlay
 import org.osmdroid.views.overlay.gestures.RotationGestureOverlay
 import java.io.File
 import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 @Composable
 fun OsmNavigationMap(
     telemetry: DrivingTelemetry,
     mapBearingDegrees: Float,
     alertPoints: List<AlertPoint>,
-    activeRoute: NavigationRoute?,
+    alternativeRoutes: List<NavigationRoute>,
+    selectedRouteIndex: Int,
+    navigationPhase: NavigationPhase,
     pinnedDestination: GeoCoordinate?,
     pinnedDestinationName: String?,
     radiusMultiplier: Float,
@@ -64,6 +71,7 @@ fun OsmNavigationMap(
     followVehicle: Boolean,
     cameraFocusTarget: CameraFocusTarget?,
     cameraBoundsTarget: CameraBoundsTarget?,
+    onSelectRoute: (Int) -> Unit,
     onSelectPoint: (AlertPoint) -> Unit,
     onMapLongPress: (GeoCoordinate) -> Unit,
     onMapSingleTap: () -> Unit,
@@ -74,6 +82,7 @@ fun OsmNavigationMap(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
+    val currentOnSelectRoute = rememberUpdatedState(onSelectRoute)
     val currentOnLongPress = rememberUpdatedState(onMapLongPress)
     val currentOnSingleTap = rememberUpdatedState(onMapSingleTap)
     val currentOnUserDrag = rememberUpdatedState(onUserDragMap)
@@ -168,7 +177,7 @@ fun OsmNavigationMap(
         if (boundsPoints.size >= 2) {
             val geoPoints = boundsPoints.map { GeoPoint(it.lat, it.lng) }
             val bbox = BoundingBox.fromGeoPointsSafe(geoPoints)
-            val paddingPx = (68 * context.resources.displayMetrics.density).toInt()
+            val paddingPx = (78 * context.resources.displayMetrics.density).toInt()
             mapView.post {
                 if (mapView.width > 0 && mapView.height > 0) {
                     mapView.zoomToBoundingBox(bbox, true, paddingPx)
@@ -186,6 +195,7 @@ fun OsmNavigationMap(
     }
 
     val pinCache = remember(context) { mutableMapOf<String, Drawable>() }
+    val bubbleCache = remember(context) { mutableMapOf<String, Drawable>() }
     val vehicleBeamDrawable = remember(context) { createVehicleBeamPuckDrawable(context) }
     val destinationDrawable = remember(context) { createDestinationPinDrawable(context) }
 
@@ -210,66 +220,98 @@ fun OsmNavigationMap(
             view.overlays.add(mapEventsOverlay)
             view.overlays.add(rotationGestureOverlay)
 
+            val activeRoute = alternativeRoutes.getOrNull(selectedRouteIndex)
             val corridorIds = activeRoute?.corridorAlertIds.orEmpty()
             val hasRoute = activeRoute != null
+            val isRoutePreview = navigationPhase == NavigationPhase.ROUTE_PREVIEW
 
             // 1. Alert radius rings (corridor alerts highlighted strongly)
             alertPoints.forEach { point ->
                 val onCorridor = point.id in corridorIds
                 val alphaFill = when {
-                    !hasRoute -> 38
+                    !hasRoute -> 34
                     onCorridor -> 56
-                    else -> 18
+                    else -> 14
                 }
                 val alphaStroke = when {
-                    !hasRoute -> 175
+                    !hasRoute -> 165
                     onCorridor -> 235
-                    else -> 80
+                    else -> 70
                 }
-                val fillColor = when (point.type) {
-                    AlertType.SPEED_CAMERA -> AndroidColor.argb(alphaFill, 229, 57, 53)
-                    AlertType.NO_STOPPING -> AndroidColor.argb(alphaFill, 255, 160, 0)
-                    AlertType.SPEED_ZONE -> AndroidColor.argb(alphaFill, 41, 121, 255)
-                }
-                val strokeColor = when (point.type) {
-                    AlertType.SPEED_CAMERA -> AndroidColor.argb(alphaStroke, 255, 59, 48)
-                    AlertType.NO_STOPPING -> AndroidColor.argb(alphaStroke, 255, 179, 0)
-                    AlertType.SPEED_ZONE -> AndroidColor.argb(alphaStroke, 41, 121, 255)
-                }
+                val (r, g, b) = alertGroupRgb(point.type.group)
 
                 val circle = Polygon(view).apply {
                     points = Polygon.pointsAsCircle(
                         GeoPoint(point.lat, point.lng),
                         (point.alertRadiusMeters * radiusMultiplier).toDouble()
                     )
-                    fillPaint.color = fillColor
-                    outlinePaint.color = strokeColor
-                    outlinePaint.strokeWidth = if (onCorridor) 5f else 3f
+                    fillPaint.color = AndroidColor.argb(alphaFill, r, g, b)
+                    outlinePaint.color = AndroidColor.argb(alphaStroke, r, g, b)
+                    outlinePaint.strokeWidth = if (onCorridor) 5f else 2.6f
                 }
                 view.overlays.add(circle)
             }
 
-            // 2. OSRM Real Route Polyline
+            // 2. Layered OSRM Routes:
+            //    - Unselected alternatives rendered below (slate #64748B + 42px transparent hit line)
+            //    - Selected route rendered on top (vivid blue #1A73E8 + navy casing #0D47A1)
+            //    - During NAVIGATING / ARRIVED, only the selected route is shown.
+            if (isRoutePreview && alternativeRoutes.size > 1) {
+                alternativeRoutes.forEachIndexed { idx, route ->
+                    if (idx != selectedRouteIndex && route.polylinePoints.size >= 2) {
+                        val geoPts = route.polylinePoints.map { GeoPoint(it.lat, it.lng) }
+                        val altCasing = Polyline(view).apply {
+                            setPoints(geoPts)
+                            outlinePaint.color = AndroidColor.argb(200, 15, 23, 42)
+                            outlinePaint.strokeWidth = 15f
+                            outlinePaint.strokeCap = Paint.Cap.ROUND
+                            outlinePaint.strokeJoin = Paint.Join.ROUND
+                        }
+                        val altLine = Polyline(view).apply {
+                            setPoints(geoPts)
+                            outlinePaint.color = AndroidColor.parseColor("#64748B")
+                            outlinePaint.strokeWidth = 10f
+                            outlinePaint.strokeCap = Paint.Cap.ROUND
+                            outlinePaint.strokeJoin = Paint.Join.ROUND
+                        }
+                        val touchHitLine = Polyline(view).apply {
+                            setPoints(geoPts)
+                            outlinePaint.color = AndroidColor.TRANSPARENT
+                            outlinePaint.strokeWidth = 44f
+                            outlinePaint.strokeCap = Paint.Cap.ROUND
+                            outlinePaint.strokeJoin = Paint.Join.ROUND
+                            setOnClickListener { _, _, _ ->
+                                currentOnSelectRoute.value(idx)
+                                true
+                            }
+                        }
+                        view.overlays.add(altCasing)
+                        view.overlays.add(altLine)
+                        view.overlays.add(touchHitLine)
+                    }
+                }
+            }
+
             if (activeRoute != null && activeRoute.polylinePoints.size >= 2) {
                 val geoPts = activeRoute.polylinePoints.map { GeoPoint(it.lat, it.lng) }
-
                 val routeCasing = Polyline(view).apply {
                     setPoints(geoPts)
-                    outlinePaint.color = AndroidColor.argb(215, 10, 20, 42)
+                    outlinePaint.color = AndroidColor.parseColor("#0D47A1")
                     outlinePaint.strokeWidth = 22f
                     outlinePaint.strokeCap = Paint.Cap.ROUND
                     outlinePaint.strokeJoin = Paint.Join.ROUND
                 }
                 val routePrimary = Polyline(view).apply {
                     setPoints(geoPts)
-                    outlinePaint.color = AndroidColor.parseColor("#2979FF")
+                    outlinePaint.color = AndroidColor.parseColor("#1A73E8")
                     outlinePaint.strokeWidth = 14f
                     outlinePaint.strokeCap = Paint.Cap.ROUND
                     outlinePaint.strokeJoin = Paint.Join.ROUND
+                    setOnClickListener { _, _, _ -> true }
                 }
                 val routeHighlight = Polyline(view).apply {
                     setPoints(geoPts)
-                    outlinePaint.color = AndroidColor.argb(145, 0, 229, 255)
+                    outlinePaint.color = AndroidColor.argb(150, 41, 182, 246)
                     outlinePaint.strokeWidth = 5f
                     outlinePaint.strokeCap = Paint.Cap.ROUND
                     outlinePaint.strokeJoin = Paint.Join.ROUND
@@ -279,12 +321,12 @@ fun OsmNavigationMap(
                 view.overlays.add(routeHighlight)
             }
 
-            // 3. Alert Markers
+            // 3. QCVN 41 Alert Markers
             alertPoints.forEach { point ->
                 val onCorridor = point.id in corridorIds
                 val cacheKey = "${point.type.name}_${point.speedLimitKmh}_$onCorridor"
                 val pinIcon = pinCache.getOrPut(cacheKey) {
-                    createAlertPinDrawable(
+                    QcvnSignRenderer.createMapPinDrawable(
                         context = context,
                         type = point.type,
                         speedLimitKmh = point.speedLimitKmh,
@@ -298,7 +340,7 @@ fun OsmNavigationMap(
                     snippet = "${point.name} • Tối đa ${point.speedLimitKmh} km/h"
                     setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
                     icon = pinIcon
-                    alpha = if (hasRoute && !onCorridor) 0.58f else 1f
+                    alpha = if (hasRoute && !onCorridor) 0.52f else 1f
                     setOnMarkerClickListener { _, _ ->
                         currentOnSelectPoint.value(point)
                         true
@@ -307,7 +349,60 @@ fun OsmNavigationMap(
                 view.overlays.add(marker)
             }
 
-            // 4. Destination Pin Marker
+            // 4. Floating Interactive Route Bubbles (Google Maps-style, shown only in ROUTE_PREVIEW)
+            if (isRoutePreview && alternativeRoutes.isNotEmpty()) {
+                if (bubbleCache.size > 48) bubbleCache.clear()
+                val fastestSeconds = alternativeRoutes.first().totalDurationSeconds
+
+                // Draw unselected bubbles first, selected bubble on top
+                val orderedIndices = alternativeRoutes.indices.sortedBy { it == selectedRouteIndex }
+                orderedIndices.forEach { idx ->
+                    val route = alternativeRoutes[idx]
+                    val anchor = findBestBubbleAnchor(idx, alternativeRoutes) ?: return@forEach
+                    val isSelected = idx == selectedRouteIndex
+                    val etaText = OsmNavigationService.formatDuration(context, route.totalDurationSeconds)
+                    val distText = OsmNavigationService.formatDistance(context, route.totalDistanceMeters)
+                    val deltaMin = ((route.totalDurationSeconds - fastestSeconds) / 60.0).roundToInt()
+
+                    val primaryText = if (isSelected) {
+                        "$etaText • $distText"
+                    } else if (deltaMin > 0) {
+                        "+${deltaMin} phút"
+                    } else if (deltaMin < 0) {
+                        "${deltaMin} phút"
+                    } else {
+                        etaText
+                    }
+                    val cameraTag = if (route.corridorCameraCount > 0) {
+                        "CAM ${route.corridorCameraCount}"
+                    } else {
+                        null
+                    }
+                    val cacheKey = "${isSelected}_${primaryText}_${cameraTag}"
+                    val bubbleDrawable = bubbleCache.getOrPut(cacheKey) {
+                        createRouteBubbleDrawable(
+                            context = context,
+                            primaryText = primaryText,
+                            cameraBadgeText = cameraTag,
+                            isSelected = isSelected
+                        )
+                    }
+
+                    val bubbleMarker = Marker(view).apply {
+                        position = GeoPoint(anchor.lat, anchor.lng)
+                        setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                        icon = bubbleDrawable
+                        setInfoWindow(null)
+                        setOnMarkerClickListener { _, _ ->
+                            currentOnSelectRoute.value(idx)
+                            true
+                        }
+                    }
+                    view.overlays.add(bubbleMarker)
+                }
+            }
+
+            // 5. Destination Pin Marker
             val destCoord = activeRoute?.destination ?: pinnedDestination
             if (destCoord != null) {
                 val destMarker = Marker(view).apply {
@@ -320,13 +415,12 @@ fun OsmNavigationMap(
                 view.overlays.add(destMarker)
             }
 
-            // 5. Live Vehicle Position Puck + Blue Directional Heading Beam Cone
+            // 6. Live Vehicle Position Puck + Blue Directional Heading Beam Cone
             val vehicleMarker = Marker(view).apply {
                 position = GeoPoint(telemetry.coordinate.lat, telemetry.coordinate.lng)
                 setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
                 icon = vehicleBeamDrawable
                 isFlat = true
-                // Flat marker rotates with the map canvas; -bearing aligns forward beam to compass bearing
                 rotation = -CardinalDirection.normalizeBearing(telemetry.bearing)
                 setInfoWindow(null)
             }
@@ -337,62 +431,164 @@ fun OsmNavigationMap(
     )
 }
 
-private fun createAlertPinDrawable(
+private fun alertGroupRgb(group: AlertFilterGroup): Triple<Int, Int, Int> = when (group) {
+    AlertFilterGroup.CAMERA -> Triple(255, 59, 48)
+    AlertFilterGroup.TRAFFIC_LIGHT -> Triple(255, 160, 0)
+    AlertFilterGroup.SPEED_RESIDENTIAL -> Triple(41, 121, 255)
+    AlertFilterGroup.PROHIBITION -> Triple(229, 57, 53)
+    AlertFilterGroup.HAZARD_INFRA -> Triple(255, 179, 0)
+}
+
+/**
+ * Picks the point along [routeIndex]'s polyline that maximizes separation from all other
+ * alternative routes so floating info bubbles do not stack on top of each other.
+ */
+private fun findBestBubbleAnchor(
+    routeIndex: Int,
+    routes: List<NavigationRoute>
+): GeoCoordinate? {
+    val routePts = routes.getOrNull(routeIndex)?.polylinePoints ?: return null
+    if (routePts.isEmpty()) return null
+    if (routes.size == 1 || routePts.size < 4) return routePts[routePts.size / 2]
+
+    val otherSamples = routes.mapIndexedNotNull { idx, route ->
+        if (idx == routeIndex || route.polylinePoints.isEmpty()) null
+        else {
+            val pts = route.polylinePoints
+            val stride = max(1, pts.size / 40)
+            pts.filterIndexed { i, _ -> i % stride == 0 }
+        }
+    }.flatten()
+
+    if (otherSamples.isEmpty()) return routePts[routePts.size / 2]
+
+    val startIdx = (routePts.size * 0.22).toInt().coerceIn(0, routePts.lastIndex)
+    val endIdx = (routePts.size * 0.78).toInt().coerceIn(startIdx, routePts.lastIndex)
+    val step = max(1, (endIdx - startIdx) / 20)
+
+    var bestPt = routePts[routePts.size / 2]
+    var bestScore = -1.0
+
+    var i = startIdx
+    while (i <= endIdx) {
+        val candidate = routePts[i]
+        var minDistSq = Double.MAX_VALUE
+        for (other in otherSamples) {
+            val dLat = candidate.lat - other.lat
+            val dLng = candidate.lng - other.lng
+            val distSq = dLat * dLat + dLng * dLng
+            if (distSq < minDistSq) minDistSq = distSq
+        }
+        if (minDistSq > bestScore) {
+            bestScore = minDistSq
+            bestPt = candidate
+        }
+        i += step
+    }
+    return bestPt
+}
+
+private fun createRouteBubbleDrawable(
     context: Context,
-    type: AlertType,
-    speedLimitKmh: Int,
-    highlighted: Boolean
+    primaryText: String,
+    cameraBadgeText: String?,
+    isSelected: Boolean
 ): Drawable {
     val density = context.resources.displayMetrics.density
-    val scale = if (highlighted) 1.15f else 1.0f
-    val width = (38 * density * scale).toInt()
-    val height = (46 * density * scale).toInt()
+    val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = AndroidColor.WHITE
+        typeface = Typeface.DEFAULT_BOLD
+        textSize = (if (isSelected) 12.2f else 11.4f) * density
+    }
+    val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = AndroidColor.WHITE
+        typeface = Typeface.DEFAULT_BOLD
+        textSize = 10.0f * density
+    }
+
+    val hPad = 10f * density
+    val vPad = 6.5f * density
+    val gap = if (cameraBadgeText != null) 6f * density else 0f
+    val badgePadH = 5.5f * density
+
+    val primaryW = textPaint.measureText(primaryText)
+    val badgeW = if (cameraBadgeText != null) {
+        badgePaint.measureText(cameraBadgeText) + badgePadH * 2f
+    } else {
+        0f
+    }
+
+    val pillW = hPad * 2f + primaryW + gap + badgeW
+    val pillH = (if (isSelected) 28f else 25f) * density
+    val pointerH = 7f * density
+
+    val width = (pillW + 6f * density).toInt().coerceAtLeast(32)
+    val height = (pillH + pointerH + 4f * density).toInt().coerceAtLeast(32)
+
     val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
 
-    val badgeColor = when (type) {
-        AlertType.SPEED_CAMERA -> AndroidColor.parseColor("#E53935")
-        AlertType.NO_STOPPING -> AndroidColor.parseColor("#FB8C00")
-        AlertType.SPEED_ZONE -> AndroidColor.parseColor("#1E88E5")
-    }
-    val glyph = when (type) {
-        AlertType.SPEED_CAMERA -> "CAM"
-        AlertType.NO_STOPPING -> "X"
-        AlertType.SPEED_ZONE -> speedLimitKmh.toString()
-    }
+    val left = (width - pillW) / 2f
+    val top = 2f * density
+    val rect = RectF(left, top, left + pillW, top + pillH)
+    val cornerRadius = pillH / 2f
 
-    val cx = width / 2f
-    val radius = 15.5f * density * scale
-    val cy = radius + 2f * density
-
-    val pointerPath = Path().apply {
-        moveTo(cx - 7f * density * scale, cy + radius * 0.65f)
-        lineTo(cx + 7f * density * scale, cy + radius * 0.65f)
-        lineTo(cx, height - 2f * density)
-        close()
-    }
-    val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = badgeColor
+    // Shadow
+    val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = AndroidColor.argb(95, 0, 0, 0)
         style = Paint.Style.FILL
     }
-    val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = if (highlighted) AndroidColor.parseColor("#00E5FF") else AndroidColor.WHITE
+    canvas.drawRoundRect(
+        RectF(rect.left, rect.top + 2f * density, rect.right, rect.bottom + 2f * density),
+        cornerRadius,
+        cornerRadius,
+        shadowPaint
+    )
+
+    // Bubble fill & border
+    val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = if (isSelected) AndroidColor.parseColor("#1A73E8") else AndroidColor.argb(238, 15, 23, 42)
+        style = Paint.Style.FILL
+    }
+    val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = if (isSelected) AndroidColor.WHITE else AndroidColor.parseColor("#94A3B8")
         style = Paint.Style.STROKE
-        strokeWidth = (if (highlighted) 3.2f else 2.4f) * density
+        strokeWidth = (if (isSelected) 1.8f else 1.2f) * density
     }
 
-    canvas.drawPath(pointerPath, fillPaint)
-    canvas.drawCircle(cx, cy, radius, fillPaint)
-    canvas.drawCircle(cx, cy, radius - 1f * density, strokePaint)
-
-    val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = AndroidColor.WHITE
-        textAlign = Paint.Align.CENTER
-        typeface = Typeface.DEFAULT_BOLD
-        textSize = (if (type == AlertType.SPEED_CAMERA) 8.5f else 12.0f) * density * scale
+    // Bottom pointer triangle
+    val cx = width / 2f
+    val pointer = Path().apply {
+        moveTo(cx - 5.5f * density, rect.bottom - 1f * density)
+        lineTo(cx + 5.5f * density, rect.bottom - 1f * density)
+        lineTo(cx, rect.bottom + pointerH)
+        close()
     }
-    val textOffset = (textPaint.descent() + textPaint.ascent()) / 2f
-    canvas.drawText(glyph, cx, cy - textOffset, textPaint)
+    canvas.drawPath(pointer, bgPaint)
+    canvas.drawRoundRect(rect, cornerRadius, cornerRadius, bgPaint)
+    canvas.drawRoundRect(rect, cornerRadius, cornerRadius, borderPaint)
+
+    // Primary text
+    val textCy = rect.centerY() - (textPaint.descent() + textPaint.ascent()) / 2f
+    canvas.drawText(primaryText, rect.left + hPad, textCy, textPaint)
+
+    // Optional Camera count pill
+    if (cameraBadgeText != null) {
+        val badgeLeft = rect.left + hPad + primaryW + gap
+        val badgeRect = RectF(
+            badgeLeft,
+            rect.top + vPad * 0.55f,
+            badgeLeft + badgeW,
+            rect.bottom - vPad * 0.55f
+        )
+        val badgeBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = AndroidColor.parseColor("#E53935")
+            style = Paint.Style.FILL
+        }
+        canvas.drawRoundRect(badgeRect, badgeRect.height() / 2f, badgeRect.height() / 2f, badgeBg)
+        val badgeCy = badgeRect.centerY() - (badgePaint.descent() + badgePaint.ascent()) / 2f
+        canvas.drawText(cameraBadgeText, badgeRect.left + badgePadH, badgeCy, badgePaint)
+    }
 
     return BitmapDrawable(context.resources, bitmap)
 }
@@ -449,7 +645,7 @@ private fun createDestinationPinDrawable(context: Context): Drawable {
 }
 
 /**
- * Draws the Google Maps-style blue directional heading beam cone (64-degree fan)
+ * Draws the Google Maps-style blue directional heading beam cone (68-degree fan)
  * radiating upward (0° forward) around the vehicle position puck.
  */
 private fun createVehicleBeamPuckDrawable(context: Context): Drawable {
@@ -460,7 +656,6 @@ private fun createVehicleBeamPuckDrawable(context: Context): Drawable {
     val cx = size / 2f
     val cy = size / 2f
 
-    // 1. Translucent electric-blue directional viewing beam cone (centered at -90° = straight up)
     val beamRadius = 54f * density
     val beamRect = RectF(cx - beamRadius, cy - beamRadius, cx + beamRadius, cy + beamRadius)
     val beamPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -480,28 +675,24 @@ private fun createVehicleBeamPuckDrawable(context: Context): Drawable {
     }
     canvas.drawArc(beamRect, -124f, 68f, true, beamPaint)
 
-    // 2. Soft accuracy halo
     val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = AndroidColor.argb(56, 41, 151, 255)
         style = Paint.Style.FILL
     }
     canvas.drawCircle(cx, cy, 20f * density, haloPaint)
 
-    // 3. Crisp white outer ring
     val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = AndroidColor.WHITE
         style = Paint.Style.FILL
     }
     canvas.drawCircle(cx, cy, 12.5f * density, ringPaint)
 
-    // 4. Inner Google-blue navigation core
     val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = AndroidColor.parseColor("#1A73E8")
         style = Paint.Style.FILL
     }
     canvas.drawCircle(cx, cy, 9.6f * density, corePaint)
 
-    // 5. Crisp forward directional chevron
     val arrow = Path().apply {
         moveTo(cx, cy - 6.6f * density)
         lineTo(cx + 5.0f * density, cy + 4.4f * density)

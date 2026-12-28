@@ -30,24 +30,25 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AddLocationAlt
 import androidx.compose.material.icons.rounded.AltRoute
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Directions
-import androidx.compose.material.icons.rounded.DoNotDisturbOn
 import androidx.compose.material.icons.rounded.GpsFixed
 import androidx.compose.material.icons.rounded.GpsNotFixed
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -73,12 +74,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.ActiveAlert
+import com.example.model.AlertFilterGroup
 import com.example.model.AlertPoint
-import com.example.model.AlertType
+import com.example.model.AlertSource
 import com.example.model.DrivingTelemetry
 import com.example.ui.theme.AlertCameraRed
 import com.example.ui.theme.AlertNoStopAmber
-import com.example.ui.theme.AlertSpeedAzure
 import com.example.ui.theme.CockpitBorder
 import com.example.ui.theme.CockpitGlass
 import com.example.ui.theme.CockpitObsidian
@@ -232,9 +233,8 @@ fun TopAlertBanner(
     ) {
         val alertColor = when {
             isOverspeeding -> SpeedDangerRed
-            activeAlert?.point?.type == AlertType.SPEED_CAMERA -> AlertCameraRed
-            activeAlert?.point?.type == AlertType.NO_STOPPING -> AlertNoStopAmber
-            else -> AlertSpeedAzure
+            activeAlert != null -> alertTypeColor(activeAlert.point.type)
+            else -> NavRouteBlue
         }
 
         val bannerGradient = Brush.horizontalGradient(
@@ -244,11 +244,11 @@ fun TopAlertBanner(
             )
         )
 
-        val contentColor = if (!isOverspeeding && activeAlert?.point?.type == AlertType.NO_STOPPING) {
-            CockpitObsidian
-        } else {
-            Color.White
-        }
+        val isLightAmberBg = !isOverspeeding && (
+            activeAlert?.point?.type?.group == AlertFilterGroup.TRAFFIC_LIGHT ||
+                activeAlert?.point?.type?.group == AlertFilterGroup.HAZARD_INFRA
+            )
+        val contentColor = if (isLightAmberBg) CockpitObsidian else Color.White
 
         Surface(
             shape = RoundedCornerShape(if (isInPipMode) 12.dp else 18.dp),
@@ -276,23 +276,27 @@ fun TopAlertBanner(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(if (isInPipMode) 6.dp else 12.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(if (isInPipMode) 24.dp else 36.dp)
-                                .clip(CircleShape)
-                                .background(contentColor.copy(alpha = 0.16f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = when {
-                                    isOverspeeding -> Icons.Rounded.WarningAmber
-                                    activeAlert != null -> alertTypeIcon(activeAlert.point.type)
-                                    else -> Icons.Rounded.Speed
-                                },
-                                contentDescription = null,
-                                tint = contentColor,
-                                modifier = Modifier.size(if (isInPipMode) 15.dp else 20.dp)
+                        if (activeAlert != null) {
+                            QcvnSignBadge(
+                                type = activeAlert.point.type,
+                                speedLimitKmh = activeAlert.point.speedLimitKmh,
+                                size = if (isInPipMode) 28.dp else 44.dp
                             )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(if (isInPipMode) 24.dp else 38.dp)
+                                    .clip(CircleShape)
+                                    .background(contentColor.copy(alpha = 0.18f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.WarningAmber,
+                                    contentDescription = null,
+                                    tint = contentColor,
+                                    modifier = Modifier.size(if (isInPipMode) 15.dp else 22.dp)
+                                )
+                            }
                         }
 
                         Column(modifier = Modifier.weight(1f)) {
@@ -321,7 +325,7 @@ fun TopAlertBanner(
 
                             if (!isInPipMode && activeAlert != null) {
                                 Text(
-                                    text = activeAlert.point.name,
+                                    text = "${activeAlert.point.type.qcvnCode} • ${activeAlert.point.name}",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = contentColor.copy(alpha = 0.92f),
                                     maxLines = 1,
@@ -353,6 +357,7 @@ fun SpeedometerHudCluster(
     speedKmh: Int,
     speedLimitKmh: Int,
     isOverspeeding: Boolean,
+    isDangerAlertActive: Boolean,
     isInPipMode: Boolean,
     modifier: Modifier = Modifier
 ) {
@@ -361,17 +366,32 @@ fun SpeedometerHudCluster(
         animationSpec = tween(250),
         label = "speed_color"
     )
-    val borderColor by animateColorAsState(
-        targetValue = if (isOverspeeding) SpeedDangerRed else CockpitBorder,
-        animationSpec = tween(250),
-        label = "hud_border"
+
+    val dangerPulse = rememberInfiniteTransition(label = "speedo_danger_pulse")
+    val glowAlpha by dangerPulse.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(520),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "glow_alpha"
     )
+
+    val activeBorderColor = if (isOverspeeding || isDangerAlertActive) {
+        SpeedDangerRed.copy(alpha = glowAlpha)
+    } else {
+        CockpitBorder
+    }
 
     Surface(
         color = CockpitGlass,
         shape = RoundedCornerShape(if (isInPipMode) 16.dp else 22.dp),
-        border = BorderStroke(if (isOverspeeding) 2.dp else 1.dp, borderColor),
-        shadowElevation = 10.dp,
+        border = BorderStroke(
+            width = if (isOverspeeding || isDangerAlertActive) 2.5.dp else 1.dp,
+            color = activeBorderColor
+        ),
+        shadowElevation = if (isDangerAlertActive) 16.dp else 10.dp,
         modifier = modifier.testTag("speedometer_cluster")
     ) {
         Row(
@@ -446,9 +466,13 @@ fun SpeedLimitSignBadge(
 @Composable
 fun CockpitActionRail(
     voiceEnabled: Boolean,
+    overpassScanEnabled: Boolean,
+    isScanningOverpass: Boolean,
     hasActiveRoute: Boolean,
     isFollowingVehicle: Boolean,
     onToggleVoice: () -> Unit,
+    onToggleOverpassScan: () -> Unit,
+    onOpenReportPoint: () -> Unit,
     onRecenter: () -> Unit,
     onOpenAlertsList: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -470,6 +494,37 @@ fun CockpitActionRail(
             onClick = onToggleVoice,
             testTag = "voice_toggle_button"
         )
+
+        // Overpass API live OSM scanner toggle
+        Surface(
+            color = if (overpassScanEnabled) CyanAccent.copy(alpha = 0.22f) else CockpitGlass,
+            shape = CircleShape,
+            border = BorderStroke(
+                1.dp,
+                if (overpassScanEnabled) CyanAccent else CockpitBorder
+            ),
+            shadowElevation = 6.dp
+        ) {
+            IconButton(
+                onClick = onToggleOverpassScan,
+                modifier = Modifier.testTag("overpass_scan_button")
+            ) {
+                if (isScanningOverpass) {
+                    CircularProgressIndicator(
+                        color = CyanAccent,
+                        strokeWidth = 2.2.dp,
+                        modifier = Modifier.size(20.dp)
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Radar,
+                        contentDescription = stringResource(R.string.action_overpass_scan),
+                        tint = if (overpassScanEnabled) CyanAccent else Color.White.copy(alpha = 0.85f),
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+        }
 
         HudIconActionButton(
             icon = if (isFollowingVehicle) Icons.Rounded.GpsFixed else Icons.Rounded.MyLocation,
@@ -494,6 +549,32 @@ fun CockpitActionRail(
             onClick = onOpenSettings,
             testTag = "settings_button"
         )
+
+        // + Báo điểm cá nhân
+        FilledTonalButton(
+            onClick = onOpenReportPoint,
+            shape = RoundedCornerShape(16.dp),
+            colors = ButtonDefaults.filledTonalButtonColors(
+                containerColor = AlertNoStopAmber,
+                contentColor = CockpitObsidian
+            ),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+            modifier = Modifier
+                .height(48.dp)
+                .testTag("report_point_button")
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.AddLocationAlt,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(5.dp))
+            Text(
+                text = stringResource(R.string.action_report_point),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold
+            )
+        }
 
         if (!hasActiveRoute) {
             Button(
@@ -635,6 +716,7 @@ fun SelectedPointCallout(
     point: AlertPoint,
     distanceMeters: Float,
     onNavigateToPoint: () -> Unit,
+    onDeleteCustomPoint: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -647,7 +729,7 @@ fun SelectedPointCallout(
         shadowElevation = 10.dp,
         modifier = modifier
             .fillMaxWidth()
-            .widthIn(max = 460.dp)
+            .widthIn(max = 480.dp)
             .testTag("selected_point_callout")
     ) {
         Column(
@@ -658,17 +740,46 @@ fun SelectedPointCallout(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                SpeedLimitSignBadge(
+                QcvnSignBadge(
+                    type = point.type,
                     speedLimitKmh = point.speedLimitKmh,
-                    diameterDp = 42
+                    size = 44.dp
                 )
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(point.type.titleRes),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = accentColor,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "${point.type.qcvnCode} • ${stringResource(point.type.titleRes)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = accentColor,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (point.source != AlertSource.DEFAULT) {
+                            val tagRes = if (point.source == AlertSource.OVERPASS_OSM) {
+                                R.string.source_osm_tag
+                            } else {
+                                R.string.source_custom_tag
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(CyanAccent.copy(alpha = 0.22f))
+                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(tagRes),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = CyanAccent,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
                     Text(
                         text = point.name,
                         style = MaterialTheme.typography.titleSmall,
@@ -697,44 +808,58 @@ fun SelectedPointCallout(
                 }
             }
 
-            Button(
-                onClick = onNavigateToPoint,
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = NavRouteBlue,
-                    contentColor = Color.White
-                ),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("navigate_to_selected_point_button")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Directions,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = stringResource(R.string.action_navigate_here),
-                    style = MaterialTheme.typography.labelLarge
-                )
+                Button(
+                    onClick = onNavigateToPoint,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = NavRouteBlue,
+                        contentColor = Color.White
+                    ),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("navigate_to_selected_point_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Directions,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.action_navigate_here),
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+
+                if (point.source == AlertSource.USER_CUSTOM && onDeleteCustomPoint != null) {
+                    Surface(
+                        color = SpeedDangerRed.copy(alpha = 0.22f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, SpeedDangerRed.copy(alpha = 0.65f))
+                    ) {
+                        IconButton(
+                            onClick = { onDeleteCustomPoint(point.id) },
+                            modifier = Modifier.testTag("delete_selected_custom_point_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = stringResource(R.string.action_delete_point),
+                                tint = SpeedDangerRed,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                }
             }
         }
     }
-}
-
-fun alertTypeIcon(type: AlertType): ImageVector = when (type) {
-    AlertType.SPEED_CAMERA -> Icons.Rounded.Videocam
-    AlertType.NO_STOPPING -> Icons.Rounded.DoNotDisturbOn
-    AlertType.SPEED_ZONE -> Icons.Rounded.Speed
-}
-
-fun alertTypeColor(type: AlertType): Color = when (type) {
-    AlertType.SPEED_CAMERA -> AlertCameraRed
-    AlertType.NO_STOPPING -> AlertNoStopAmber
-    AlertType.SPEED_ZONE -> AlertSpeedAzure
 }
 
 @Composable

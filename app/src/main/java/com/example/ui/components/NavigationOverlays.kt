@@ -11,6 +11,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,12 +27,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AltRoute
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Flag
@@ -52,6 +55,7 @@ import androidx.compose.material.icons.rounded.TurnSlightLeft
 import androidx.compose.material.icons.rounded.TurnSlightRight
 import androidx.compose.material.icons.rounded.TwoWheeler
 import androidx.compose.material.icons.rounded.UTurnLeft
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -88,6 +92,7 @@ import com.example.model.NavigationRoute
 import com.example.model.PlaceSuggestion
 import com.example.model.VehicleProfile
 import com.example.service.OsmNavigationService
+import com.example.ui.theme.AlertCameraRed
 import com.example.ui.theme.AlertNoStopAmber
 import com.example.ui.theme.CockpitBorder
 import com.example.ui.theme.CockpitGlass
@@ -96,6 +101,7 @@ import com.example.ui.theme.CyanAccent
 import com.example.ui.theme.NavRouteBlue
 import com.example.ui.theme.SpeedDangerRed
 import com.example.ui.theme.SpeedSafeEmerald
+import kotlin.math.roundToInt
 
 @Composable
 fun DestinationSearchBar(
@@ -311,7 +317,6 @@ fun DestinationSearchBar(
                         }
                     }
 
-                    // Long-press helper tip
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -447,7 +452,6 @@ fun TurnByTurnBanner(
                     }
                 }
 
-                // Upcoming maneuver preview strip
                 val nextStep = instruction.nextStep
                 if (!isInPipMode && !isArrived && nextStep != null) {
                     Row(
@@ -485,8 +489,10 @@ fun TurnByTurnBanner(
 
 @Composable
 fun RoutePreviewPanel(
-    route: NavigationRoute,
+    alternativeRoutes: List<NavigationRoute>,
+    selectedRouteIndex: Int,
     vehicleProfile: VehicleProfile,
+    onSelectRoute: (Int) -> Unit,
     onSelectVehicle: (VehicleProfile) -> Unit,
     onStartNavigation: () -> Unit,
     onSimulateRoute: () -> Unit,
@@ -494,10 +500,12 @@ fun RoutePreviewPanel(
     onClearRoute: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val route = alternativeRoutes.getOrNull(selectedRouteIndex) ?: return
     val context = LocalContext.current
     val distLabel = OsmNavigationService.formatDistance(context, route.totalDistanceMeters)
     val etaLabel = OsmNavigationService.formatDuration(context, route.totalDurationSeconds)
     val corridorCount = route.corridorAlertIds.size
+    val fastestSeconds = alternativeRoutes.firstOrNull()?.totalDurationSeconds ?: route.totalDurationSeconds
 
     Surface(
         color = CockpitGlass,
@@ -507,7 +515,7 @@ fun RoutePreviewPanel(
         shadowElevation = 12.dp,
         modifier = modifier
             .fillMaxWidth()
-            .widthIn(max = 560.dp)
+            .widthIn(max = 580.dp)
             .testTag("route_preview_panel")
     ) {
         Column(
@@ -549,6 +557,109 @@ fun RoutePreviewPanel(
                         tint = Color.White.copy(alpha = 0.8f),
                         modifier = Modifier.size(20.dp)
                     )
+                }
+            }
+
+            // Multi-route comparison strip (2–3 OSRM alternative routes)
+            if (alternativeRoutes.size > 1) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    alternativeRoutes.forEachIndexed { idx, alt ->
+                        val isSelected = idx == selectedRouteIndex
+                        val altEta = OsmNavigationService.formatDuration(context, alt.totalDurationSeconds)
+                        val altDist = OsmNavigationService.formatDistance(context, alt.totalDistanceMeters)
+                        val deltaMin = ((alt.totalDurationSeconds - fastestSeconds) / 60.0).roundToInt()
+                        val badgeTitle = if (idx == 0) {
+                            stringResource(R.string.route_fastest_label)
+                        } else {
+                            stringResource(R.string.route_alt_label, idx + 1)
+                        }
+
+                        Surface(
+                            color = if (isSelected) {
+                                NavRouteBlue.copy(alpha = 0.28f)
+                            } else {
+                                Color.White.copy(alpha = 0.06f)
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(
+                                width = if (isSelected) 1.6.dp else 1.dp,
+                                color = if (isSelected) CyanAccent else CockpitBorder
+                            ),
+                            modifier = Modifier
+                                .widthIn(min = 138.dp, max = 186.dp)
+                                .heightIn(min = 66.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { onSelectRoute(idx) }
+                                .testTag("route_option_card_$idx")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Text(
+                                        text = badgeTitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (idx == 0) SpeedSafeEmerald else CyanAccent
+                                    )
+                                    if (idx > 0 && deltaMin > 0) {
+                                        Text(
+                                            text = stringResource(R.string.route_delta_plus, deltaMin),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = AlertNoStopAmber
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.weight(1f))
+                                    if (alt.corridorCameraCount > 0) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Videocam,
+                                                contentDescription = null,
+                                                tint = AlertCameraRed,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            Text(
+                                                text = alt.corridorCameraCount.toString(),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = AlertCameraRed,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Text(
+                                    text = "$altEta • $altDist",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    maxLines = 1
+                                )
+
+                                if (alt.summaryRoadName.isNotBlank()) {
+                                    Text(
+                                        text = stringResource(R.string.route_via_road, alt.summaryRoadName),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.72f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -685,6 +796,8 @@ fun ActiveNavigationBar(
     route: NavigationRoute,
     instruction: ActiveTurnInstruction?,
     isSimulated: Boolean,
+    hasMultipleRoutes: Boolean,
+    onSwitchRoute: () -> Unit,
     onToggleSimulation: () -> Unit,
     onEndNavigation: () -> Unit,
     modifier: Modifier = Modifier
@@ -704,15 +817,15 @@ fun ActiveNavigationBar(
         shadowElevation = 10.dp,
         modifier = modifier
             .fillMaxWidth()
-            .widthIn(max = 560.dp)
+            .widthIn(max = 580.dp)
             .testTag("active_navigation_bar")
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -732,6 +845,33 @@ fun ActiveNavigationBar(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+
+            if (hasMultipleRoutes) {
+                FilledTonalButton(
+                    onClick = onSwitchRoute,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = NavRouteBlue.copy(alpha = 0.3f),
+                        contentColor = CyanAccent
+                    ),
+                    border = BorderStroke(1.dp, CyanAccent.copy(alpha = 0.5f)),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("switch_route_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AltRoute,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = stringResource(R.string.route_switch_action),
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
             }
 
             FilledTonalButton(
@@ -767,7 +907,7 @@ fun ActiveNavigationBar(
                     containerColor = SpeedDangerRed,
                     contentColor = Color.White
                 ),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                 modifier = Modifier
                     .height(48.dp)
                     .testTag("end_navigation_button")
@@ -777,7 +917,7 @@ fun ActiveNavigationBar(
                     contentDescription = null,
                     modifier = Modifier.size(18.dp)
                 )
-                Spacer(modifier = Modifier.width(4.dp))
+                Spacer(modifier = Modifier.width(3.dp))
                 Text(
                     text = stringResource(R.string.action_clear_route),
                     style = MaterialTheme.typography.labelLarge

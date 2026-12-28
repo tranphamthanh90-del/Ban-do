@@ -18,14 +18,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.example.model.NavigationPhase
+import com.example.ui.components.AboutAppDialog
 import com.example.ui.components.ActiveNavigationBar
 import com.example.ui.components.AlertPointsBottomSheet
 import com.example.ui.components.AlertSettingsBottomSheet
+import com.example.ui.components.AppSplashOverlay
 import com.example.ui.components.CockpitActionRail
 import com.example.ui.components.DestinationSearchBar
 import com.example.ui.components.GoogleMapsCompassButton
 import com.example.ui.components.HeadingDirectionBadge
 import com.example.ui.components.LocationPermissionBanner
+import com.example.ui.components.QcvnSignLegendBottomSheet
+import com.example.ui.components.ReportAlertPointDialog
 import com.example.ui.components.RoutePreviewPanel
 import com.example.ui.components.SelectedPointCallout
 import com.example.ui.components.SpeedometerHudCluster
@@ -43,11 +47,17 @@ fun TrafficAlertScreen(
     viewModel: TrafficAlertViewModel,
     onRequestLocationPermission: () -> Unit,
     onEnterPipMode: () -> Unit,
+    onExportCustomPoints: () -> Unit,
+    onImportCustomPoints: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showAlertsSheet by rememberSaveable { mutableStateOf(false) }
     var filterCorridorOnly by rememberSaveable { mutableStateOf(false) }
     var showSettingsSheet by rememberSaveable { mutableStateOf(false) }
+    var showReportDialog by rememberSaveable { mutableStateOf(false) }
+    var showSignLegendSheet by rememberSaveable { mutableStateOf(false) }
+    var showAboutDialog by rememberSaveable { mutableStateOf(false) }
+    var showSplashOverlay by rememberSaveable { mutableStateOf(true) }
 
     val isNavigating = uiState.navigationPhase == NavigationPhase.NAVIGATING ||
         uiState.navigationPhase == NavigationPhase.ARRIVED
@@ -55,12 +65,15 @@ fun TrafficAlertScreen(
         uiState.activeRoute != null
 
     Box(modifier = modifier.fillMaxSize()) {
-        // 1. Full-bleed OpenStreetMap Interactive Canvas with rotation & blue directional beam
+        // 1. Full-bleed OpenStreetMap Interactive Canvas with layered multi-routes, bubbles,
+        //    QCVN 41 pins, 360° rotation, and blue directional heading beam
         OsmNavigationMap(
             telemetry = uiState.telemetry,
             mapBearingDegrees = uiState.mapBearingDegrees,
             alertPoints = uiState.visibleAlertPoints,
-            activeRoute = uiState.activeRoute,
+            alternativeRoutes = uiState.alternativeRoutes,
+            selectedRouteIndex = uiState.selectedRouteIndex,
+            navigationPhase = uiState.navigationPhase,
             pinnedDestination = uiState.pinnedDestination,
             pinnedDestinationName = uiState.pinnedDestinationName,
             radiusMultiplier = uiState.preferences.radiusMultiplier,
@@ -68,6 +81,7 @@ fun TrafficAlertScreen(
             followVehicle = uiState.followVehicle,
             cameraFocusTarget = uiState.cameraFocusTarget,
             cameraBoundsTarget = uiState.cameraBoundsTarget,
+            onSelectRoute = { idx -> viewModel.selectAlternativeRoute(idx) },
             onSelectPoint = { point -> viewModel.selectAlertPoint(point) },
             onMapLongPress = { coord -> viewModel.onMapLongPressed(coord) },
             onMapSingleTap = {
@@ -81,8 +95,8 @@ fun TrafficAlertScreen(
             modifier = Modifier.fillMaxSize()
         )
 
-        // 2. Top Stack: Search Bar OR Turn-by-Turn Banner + Status Bar + Active Speed/Camera Alert
-        //    + Top-Right Google Maps Compass Button aligned neatly below the top bar
+        // 2. Top Stack: Search Bar OR Turn-by-Turn Banner + Status Bar + Active QCVN 41 Alert
+        //    + Top-Right Google Maps Compass Button
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -136,7 +150,6 @@ fun TrafficAlertScreen(
                 )
             }
 
-            // Google Maps-style Compass button at top-right of the open map viewport
             if (!isInPipMode && uiState.searchSuggestions.isEmpty()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -151,13 +164,17 @@ fun TrafficAlertScreen(
             }
         }
 
-        // 3. Right Floating Cockpit Action Rail (above bottom navigation panel, hidden in PiP)
+        // 3. Right Floating Cockpit Action Rail (hidden in PiP)
         if (!isInPipMode) {
             CockpitActionRail(
                 voiceEnabled = uiState.preferences.voiceAlertsEnabled,
+                overpassScanEnabled = uiState.preferences.overpassScanEnabled,
+                isScanningOverpass = uiState.isScanningOverpass,
                 hasActiveRoute = uiState.activeRoute != null,
                 isFollowingVehicle = uiState.followVehicle,
                 onToggleVoice = { viewModel.toggleVoiceAlerts() },
+                onToggleOverpassScan = { viewModel.toggleOverpassScan() },
+                onOpenReportPoint = { showReportDialog = true },
                 onRecenter = { viewModel.recenterOnVehicle() },
                 onOpenAlertsList = {
                     filterCorridorOnly = false
@@ -172,8 +189,9 @@ fun TrafficAlertScreen(
                     .padding(
                         end = 12.dp,
                         bottom = when {
-                            isRoutePreview -> 224.dp
-                            isNavigating -> 106.dp
+                            isRoutePreview && uiState.alternativeRoutes.size > 1 -> 304.dp
+                            isRoutePreview -> 228.dp
+                            isNavigating -> 108.dp
                             else -> 16.dp
                         }
                     )
@@ -181,7 +199,7 @@ fun TrafficAlertScreen(
         }
 
         // 4. Bottom HUD Stack: Selected Point Callout, Speedometer + 8-Direction Heading Badge,
-        //    Route Preview / Active Nav Bar
+        //    Multi-Route Preview Panel / Active Navigation Bar
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
@@ -199,11 +217,12 @@ fun TrafficAlertScreen(
                     point = uiState.selectedPoint,
                     distanceMeters = viewModel.distanceFromCurrentMeters(uiState.selectedPoint),
                     onNavigateToPoint = { viewModel.navigateToAlertPoint(uiState.selectedPoint) },
+                    onDeleteCustomPoint = { id -> viewModel.deleteCustomAlertPoint(id) },
                     onDismiss = { viewModel.selectAlertPoint(null) }
                 )
             }
 
-            // Speedometer + Vietnamese 8-Direction Cardinal Heading Badge (persisted in PiP too!)
+            // Speedometer with pulsing red danger border + 8-Direction Vietnamese Heading Badge
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(if (isInPipMode) 6.dp else 8.dp),
@@ -213,6 +232,7 @@ fun TrafficAlertScreen(
                     speedKmh = uiState.telemetry.speedKmh,
                     speedLimitKmh = uiState.currentSpeedLimitKmh,
                     isOverspeeding = uiState.isOverspeeding,
+                    isDangerAlertActive = uiState.isDangerAlertActive,
                     isInPipMode = isInPipMode
                 )
 
@@ -223,13 +243,14 @@ fun TrafficAlertScreen(
                 )
             }
 
-            // Route Preview Panel OR Active Navigation Controls (hidden in PiP)
             if (!isInPipMode) {
                 val activeRoute = uiState.activeRoute
                 if (isRoutePreview && activeRoute != null) {
                     RoutePreviewPanel(
-                        route = activeRoute,
+                        alternativeRoutes = uiState.alternativeRoutes,
+                        selectedRouteIndex = uiState.selectedRouteIndex,
                         vehicleProfile = uiState.vehicleProfile,
+                        onSelectRoute = { idx -> viewModel.selectAlternativeRoute(idx) },
                         onSelectVehicle = { viewModel.setVehicleProfile(it) },
                         onStartNavigation = { viewModel.startNavigation() },
                         onSimulateRoute = { viewModel.startRouteSimulation(activeRoute) },
@@ -244,12 +265,20 @@ fun TrafficAlertScreen(
                         route = activeRoute,
                         instruction = uiState.activeTurnInstruction,
                         isSimulated = uiState.telemetry.isSimulated,
+                        hasMultipleRoutes = uiState.alternativeRoutes.size > 1,
+                        onSwitchRoute = { viewModel.returnToRouteSelection() },
                         onToggleSimulation = { viewModel.toggleSafetySimulation() },
                         onEndNavigation = { viewModel.endNavigationAndClearRoute() }
                     )
                 }
             }
         }
+
+        // 5. Brief non-blocking Launch Splash with App Name, v2.0 & Author Credit
+        AppSplashOverlay(
+            visible = showSplashOverlay && !isInPipMode,
+            onDismiss = { showSplashOverlay = false }
+        )
     }
 
     if (showAlertsSheet && !isInPipMode) {
@@ -259,6 +288,7 @@ fun TrafficAlertScreen(
             initialFilterCorridor = filterCorridorOnly,
             distanceProvider = { point -> viewModel.distanceFromCurrentMeters(point) },
             onSelectPoint = { point -> viewModel.selectAlertPoint(point) },
+            onDeleteCustomPoint = { id -> viewModel.deleteCustomAlertPoint(id) },
             onDismiss = { showAlertsSheet = false }
         )
     }
@@ -266,15 +296,51 @@ fun TrafficAlertScreen(
     if (showSettingsSheet && !isInPipMode) {
         AlertSettingsBottomSheet(
             preferences = uiState.preferences,
+            customPointsCount = uiState.customAlertPoints.size,
             hasHardwareCompass = uiState.hasHardwareCompass,
             compassSensorEnabled = uiState.compassSensorEnabled,
             onVoiceChanged = { viewModel.setVoiceAlertsEnabled(it) },
+            onBeepChanged = { viewModel.setBeepAlertsEnabled(it) },
+            onOverpassScanChanged = { viewModel.setOverpassScanEnabled(it) },
             onAutoPipChanged = { viewModel.setAutoPipEnabled(it) },
             onDarkMapChanged = { viewModel.setDarkMapEnabled(it) },
             onCompassSensorChanged = { viewModel.setCompassSensorEnabled(it) },
             onRadiusMultiplierChanged = { viewModel.setRadiusMultiplier(it) },
-            onToggleAlertType = { viewModel.toggleAlertType(it) },
+            onToggleAlertGroup = { viewModel.toggleAlertGroup(it) },
+            onOpenSignLegend = {
+                showSettingsSheet = false
+                showSignLegendSheet = true
+            },
+            onExportJson = onExportCustomPoints,
+            onImportJson = onImportCustomPoints,
+            onOpenAboutDialog = { showAboutDialog = true },
             onDismiss = { showSettingsSheet = false }
+        )
+    }
+
+    if (showReportDialog && !isInPipMode) {
+        ReportAlertPointDialog(
+            onSave = { type, note, speed ->
+                viewModel.addCustomAlertPoint(
+                    type = type,
+                    customName = note,
+                    speedLimitKmh = speed
+                )
+                showReportDialog = false
+            },
+            onDismiss = { showReportDialog = false }
+        )
+    }
+
+    if (showSignLegendSheet && !isInPipMode) {
+        QcvnSignLegendBottomSheet(
+            onDismiss = { showSignLegendSheet = false }
+        )
+    }
+
+    if (showAboutDialog && !isInPipMode) {
+        AboutAppDialog(
+            onDismiss = { showAboutDialog = false }
         )
     }
 }
