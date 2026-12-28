@@ -41,6 +41,8 @@ import androidx.compose.material.icons.rounded.Directions
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.GpsFixed
 import androidx.compose.material.icons.rounded.GpsNotFixed
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -99,6 +101,7 @@ import com.example.ui.theme.SpeedDangerRed
 import com.example.ui.theme.SpeedSafeEmerald
 import com.example.ui.theme.TrafficSignBlack
 import com.example.ui.theme.TrafficSignWhite
+import kotlin.math.roundToInt
 
 @Composable
 fun TopStatusBar(
@@ -422,9 +425,13 @@ fun SpeedometerHudCluster(
     isOverspeeding: Boolean,
     isDangerAlertActive: Boolean,
     isInPipMode: Boolean,
+    speedometerScale: Float = 1.0f,
     onToggleVehicleProfile: () -> Unit,
+    onCycleSpeedometerSize: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val scale = if (isInPipMode) 1.0f else speedometerScale.coerceIn(0.70f, 1.45f)
+
     val speedColor by animateColorAsState(
         targetValue = if (isOverspeeding) SpeedDangerRed else SpeedSafeEmerald,
         animationSpec = tween(250),
@@ -455,10 +462,19 @@ fun SpeedometerHudCluster(
     }
     val vehicleAccent = if (vehicleProfile == VehicleProfile.MOTORBIKE) SpeedSafeEmerald else CyanAccent
     val vehicleCd = stringResource(R.string.vehicle_mode_cd, stringResource(vehicleProfile.labelRes))
+    val resizeCd = stringResource(R.string.speedo_resize_cd)
+
+    val cornerDp = if (isInPipMode) 16.dp else (22f * scale).coerceIn(14f, 30f).dp
+    val padHorizontal = if (isInPipMode) 8.dp else (14f * scale).coerceIn(8f, 22f).dp
+    val padVertical = if (isInPipMode) 6.dp else (10f * scale).coerceIn(6f, 16f).dp
+    val itemSpacing = if (isInPipMode) 8.dp else (12f * scale).coerceIn(7f, 18f).dp
+    val signDiameterDp = if (isInPipMode) 38 else (52f * scale).roundToInt().coerceIn(36, 78)
+    val vehicleBadgeSize = if (isInPipMode) 18.dp else (22f * scale).coerceIn(16f, 32f).dp
+    val vehicleIconSize = if (isInPipMode) 11.dp else (14f * scale).coerceIn(10f, 20f).dp
 
     Surface(
         color = CockpitGlass,
-        shape = RoundedCornerShape(if (isInPipMode) 16.dp else 22.dp),
+        shape = RoundedCornerShape(cornerDp),
         border = BorderStroke(
             width = if (isOverspeeding || isDangerAlertActive) 2.5.dp else 1.dp,
             color = activeBorderColor
@@ -468,26 +484,46 @@ fun SpeedometerHudCluster(
     ) {
         Row(
             modifier = Modifier.padding(
-                horizontal = if (isInPipMode) 8.dp else 14.dp,
-                vertical = if (isInPipMode) 6.dp else 10.dp
+                horizontal = padHorizontal,
+                vertical = padVertical
             ),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(if (isInPipMode) 8.dp else 12.dp)
+            horizontalArrangement = Arrangement.spacedBy(itemSpacing)
         ) {
-            Column(horizontalAlignment = Alignment.Start) {
+            Column(
+                horizontalAlignment = Alignment.Start,
+                modifier = Modifier
+                    .then(
+                        if (!isInPipMode) {
+                            Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(onClick = onCycleSpeedometerSize)
+                                .semantics { contentDescription = resizeCd }
+                                .testTag("speedometer_resize_tap")
+                        } else {
+                            Modifier
+                        }
+                    )
+            ) {
                 Text(
                     text = speedKmh.toString(),
                     style = if (isInPipMode) {
                         MaterialTheme.typography.displayMedium.copy(fontSize = 24.sp, lineHeight = 26.sp)
                     } else {
-                        MaterialTheme.typography.displayLarge.copy(fontSize = 38.sp, lineHeight = 42.sp)
+                        MaterialTheme.typography.displayLarge.copy(
+                            fontSize = (38f * scale).sp,
+                            lineHeight = (42f * scale).sp
+                        )
                     },
                     color = speedColor,
                     modifier = Modifier.testTag("current_speed_text")
                 )
                 Text(
                     text = stringResource(R.string.speed_unit_kmh),
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = if (isInPipMode) 11.sp else (12f * scale).coerceIn(9f, 18f).sp
+                    ),
                     color = Color.White.copy(alpha = 0.72f)
                 )
             }
@@ -503,12 +539,12 @@ fun SpeedometerHudCluster(
             ) {
                 SpeedLimitSignBadge(
                     speedLimitKmh = speedLimitKmh,
-                    diameterDp = if (isInPipMode) 38 else 52
+                    diameterDp = signDiameterDp
                 )
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(if (isInPipMode) 18.dp else 22.dp)
+                        .size(vehicleBadgeSize)
                         .clip(CircleShape)
                         .background(CockpitObsidian)
                         .border(1.4.dp, vehicleAccent, CircleShape)
@@ -517,7 +553,7 @@ fun SpeedometerHudCluster(
                         imageVector = vehicleIcon,
                         contentDescription = null,
                         tint = vehicleAccent,
-                        modifier = Modifier.size(if (isInPipMode) 11.dp else 14.dp)
+                        modifier = Modifier.size(vehicleIconSize)
                     )
                 }
             }
@@ -532,11 +568,17 @@ fun SpeedLimitSignBadge(
     modifier: Modifier = Modifier
 ) {
     val cdText = stringResource(R.string.speed_limit_cd, speedLimitKmh)
-    val borderWidth = if (diameterDp <= 42) 4.dp else 5.dp
+    val borderWidth = when {
+        diameterDp <= 42 -> 4.dp
+        diameterDp <= 58 -> 5.dp
+        else -> 6.dp
+    }
     val fontSize = when {
         diameterDp <= 36 -> 12.sp
         diameterDp <= 44 -> 14.sp
-        else -> 18.sp
+        diameterDp <= 56 -> 18.sp
+        diameterDp <= 66 -> 22.sp
+        else -> 26.sp
     }
 
     Box(
@@ -726,14 +768,19 @@ fun CockpitActionRail(
 
 @Composable
 fun MapZoomControls(
+    isZoomLocked: Boolean,
     onZoomIn: () -> Unit,
     onZoomOut: () -> Unit,
+    onToggleZoomLock: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Surface(
         color = CockpitGlass,
         shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, CockpitBorder),
+        border = BorderStroke(
+            width = if (isZoomLocked) 1.5.dp else 1.dp,
+            color = if (isZoomLocked) AlertNoStopAmber else CockpitBorder
+        ),
         shadowElevation = 8.dp,
         modifier = modifier.testTag("map_zoom_controls")
     ) {
@@ -762,6 +809,27 @@ fun MapZoomControls(
                     contentDescription = stringResource(R.string.map_zoom_out_cd),
                     tint = Color.White,
                     modifier = Modifier.size(24.dp)
+                )
+            }
+            HorizontalDivider(
+                color = CockpitBorder,
+                modifier = Modifier.width(30.dp)
+            )
+            IconButton(
+                onClick = onToggleZoomLock,
+                modifier = Modifier
+                    .background(
+                        if (isZoomLocked) AlertNoStopAmber.copy(alpha = 0.22f) else Color.Transparent
+                    )
+                    .testTag("map_zoom_lock_button")
+            ) {
+                Icon(
+                    imageVector = if (isZoomLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                    contentDescription = stringResource(
+                        if (isZoomLocked) R.string.map_zoom_unlock_cd else R.string.map_zoom_lock_cd
+                    ),
+                    tint = if (isZoomLocked) AlertNoStopAmber else Color.White.copy(alpha = 0.82f),
+                    modifier = Modifier.size(21.dp)
                 )
             }
         }

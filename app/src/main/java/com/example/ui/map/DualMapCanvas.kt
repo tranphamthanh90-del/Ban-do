@@ -12,6 +12,7 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.view.MotionEvent
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -19,6 +20,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -61,7 +63,9 @@ import org.osmdroid.views.overlay.TilesOverlay
 import org.osmdroid.views.overlay.gestures.RotationGestureOverlay
 import java.io.File
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -81,6 +85,7 @@ fun OsmNavigationMap(
     darkMapEnabled: Boolean,
     mapCameraView: MapCameraView,
     autoZoomBySpeed: Boolean,
+    lockMapZoom: Boolean,
     signMarkerSize: SignMarkerSize,
     autoDeclutterLowZoom: Boolean,
     showCompassBeam: Boolean,
@@ -106,9 +111,13 @@ fun OsmNavigationMap(
     val currentOnUserDrag = rememberUpdatedState(onUserDragMap)
     val currentOnSelectPoint = rememberUpdatedState(onSelectPoint)
     val currentOnManualRotate = rememberUpdatedState(onManualMapRotate)
+    val currentLockMapZoom = rememberUpdatedState(lockMapZoom)
 
     var liveZoomLevel by remember { mutableDoubleStateOf(16.0) }
-    var manualZoomHoldUntilMs by remember { mutableLongStateOf(0L) }
+    var lockedZoomLevel by remember { mutableDoubleStateOf(16.0) }
+    var isManualZoomLocked by remember { mutableStateOf(false) }
+    var zoomInteractionPauseUntilMs by remember { mutableLongStateOf(0L) }
+    val gestureState = remember { MapGestureGuardState() }
 
     remember(context) {
         val config = Configuration.getInstance()
@@ -139,6 +148,10 @@ fun OsmNavigationMap(
         MapView(context).apply {
             setTileSource(TileSourceFactory.MAPNIK)
             setMultiTouchControls(true)
+            minZoomLevel = 4.0
+            maxZoomLevel = 20.0
+            isHorizontalMapRepetitionEnabled = false
+            isVerticalMapRepetitionEnabled = false
             zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
             controller.setZoom(16.0)
             controller.setCenter(
@@ -146,7 +159,11 @@ fun OsmNavigationMap(
             )
             addMapListener(object : MapListener {
                 override fun onScroll(event: ScrollEvent?): Boolean {
-                    if (event != null && (event.x != 0 || event.y != 0)) {
+                    if (event != null &&
+                        (event.x != 0 || event.y != 0) &&
+                        gestureState.isUserTouching &&
+                        !gestureState.isProgrammaticCameraMove
+                    ) {
                         currentOnUserDrag.value()
                     }
                     return false
@@ -154,8 +171,20 @@ fun OsmNavigationMap(
 
                 override fun onZoom(event: ZoomEvent?): Boolean {
                     val z = event?.zoomLevel ?: zoomLevelDouble
-                    if (abs(z - liveZoomLevel) >= 0.35) {
+                    if (currentLockMapZoom.value && !gestureState.isProgrammaticCameraMove) {
+                        if (abs(z - lockedZoomLevel) > 0.05) {
+                            gestureState.isProgrammaticCameraMove = true
+                            controller.setZoom(lockedZoomLevel)
+                            gestureState.isProgrammaticCameraMove = false
+                        }
+                        return true
+                    }
+                    if (abs(z - liveZoomLevel) >= 0.2) {
                         liveZoomLevel = z
+                    }
+                    if (!gestureState.isProgrammaticCameraMove) {
+                        isManualZoomLocked = true
+                        zoomInteractionPauseUntilMs = System.currentTimeMillis() + 1_500L
                     }
                     return false
                 }
@@ -163,9 +192,83 @@ fun OsmNavigationMap(
         }
     }
 
+    // Locks map orientation steady during pinch-zoom; only rotates on deliberate two-finger twist (>= 18°)
     val rotationGestureOverlay = remember(mapView) {
         object : RotationGestureOverlay(mapView) {
+            override fun onTouchEvent(event: MotionEvent?, mapView: MapView?): Boolean {
+                if (event == null || mapView == null) return false
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        gestureState.isUserTouching = true
+                        gestureState.resetTwoFingerTracking()
+                    }
+                    MotionEvent.ACTION_POINTER_DOWN -> {
+                        gestureState.isUserTouching = true
+                        if (event.pointerCount == 2) {
+                            gestureState.startTwoFinger(event)
+                        }
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        if (event.pointerCount == 2) {
+                            val dx = event.getX(1) - event.getX(0)
+                            val dy = event.getY(1) - event.getY(0)
+                            val span = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+                            val angleDeg = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
+
+                            if (!gestureState.hasTwoFingerAnchor) {
+                                gestureState.anchorSpan = span
+                                gestureState.anchorAngleDeg = angleDeg
+                                gestureState.hasTwoFingerAnchor = true
+                            }
+
+                            val spanRatio = if (gestureState.anchorSpan > 1f) {
+                                abs(span - gestureState.anchorSpan) / gestureState.anchorSpan
+                            } else {
+                                0f
+                            }
+                            val angleDelta = abs(shortestAngleDeltaDegrees(angleDeg, gestureState.anchorAngleDeg))
+
+                            if (spanRatio > 0.06f && !gestureState.rotationUnlocked) {
+                                // User is pinching to zoom in/out -> keep map orientation completely fixed!
+                                gestureState.isPinchZooming = true
+                                isManualZoomLocked = true
+                                zoomInteractionPauseUntilMs = System.currentTimeMillis() + 1_500L
+                                return false
+                            }
+                            if (gestureState.isPinchZooming) {
+                                zoomInteractionPauseUntilMs = System.currentTimeMillis() + 1_500L
+                                return false
+                            }
+                            if (!gestureState.rotationUnlocked) {
+                                if (angleDelta >= 18f && spanRatio <= 0.06f) {
+                                    gestureState.rotationUnlocked = true
+                                } else {
+                                    return false
+                                }
+                            }
+                        } else if (event.pointerCount != 2) {
+                            return false
+                        }
+                    }
+                    MotionEvent.ACTION_POINTER_UP -> {
+                        if (event.pointerCount <= 2) {
+                            gestureState.resetTwoFingerTracking()
+                        }
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        gestureState.isUserTouching = false
+                        gestureState.resetTwoFingerTracking()
+                    }
+                }
+                return if (gestureState.rotationUnlocked && !gestureState.isPinchZooming) {
+                    super.onTouchEvent(event, mapView)
+                } else {
+                    false
+                }
+            }
+
             override fun onRotate(deltaAngle: Float) {
+                if (gestureState.isPinchZooming || !gestureState.rotationUnlocked) return
                 super.onRotate(deltaAngle)
                 val bearing = CardinalDirection.normalizeBearing(-mapView.mapOrientation)
                 currentOnManualRotate.value(bearing)
@@ -190,46 +293,107 @@ fun OsmNavigationMap(
         }
     }
 
+    LaunchedEffect(lockMapZoom) {
+        if (lockMapZoom) {
+            val capturedZoom = mapView.zoomLevelDouble.coerceIn(4.0, 20.0)
+            lockedZoomLevel = capturedZoom
+            liveZoomLevel = capturedZoom
+            isManualZoomLocked = true
+            mapView.setMultiTouchControls(false)
+            mapView.minZoomLevel = capturedZoom
+            mapView.maxZoomLevel = capturedZoom
+            gestureState.isProgrammaticCameraMove = true
+            mapView.controller.setZoom(capturedZoom)
+            gestureState.isProgrammaticCameraMove = false
+        } else {
+            mapView.minZoomLevel = 4.0
+            mapView.maxZoomLevel = 20.0
+            mapView.setMultiTouchControls(true)
+        }
+    }
+
     LaunchedEffect(cameraFocusTarget?.requestId) {
         val target = cameraFocusTarget ?: return@LaunchedEffect
-        mapView.controller.animateTo(
-            GeoPoint(target.coordinate.lat, target.coordinate.lng),
-            target.zoom.toDouble(),
-            550L
-        )
+        gestureState.isProgrammaticCameraMove = true
+        if (lockMapZoom) {
+            // Keep locked zoom intact while moving camera to target for active navigation / recenter
+            mapView.controller.animateTo(GeoPoint(target.coordinate.lat, target.coordinate.lng))
+            kotlinx.coroutines.delay(450L)
+        } else {
+            isManualZoomLocked = false
+            mapView.controller.animateTo(
+                GeoPoint(target.coordinate.lat, target.coordinate.lng),
+                target.zoom.toDouble(),
+                550L
+            )
+            kotlinx.coroutines.delay(600L)
+        }
+        gestureState.isProgrammaticCameraMove = false
     }
 
     LaunchedEffect(cameraBoundsTarget?.requestId) {
         val boundsPoints = cameraBoundsTarget?.points ?: return@LaunchedEffect
         if (boundsPoints.size >= 2) {
-            val geoPoints = boundsPoints.map { GeoPoint(it.lat, it.lng) }
-            val bbox = BoundingBox.fromGeoPointsSafe(geoPoints)
-            val paddingPx = (78 * context.resources.displayMetrics.density).toInt()
-            mapView.post {
-                if (mapView.width > 0 && mapView.height > 0) {
-                    mapView.zoomToBoundingBox(bbox, true, paddingPx)
+            gestureState.isProgrammaticCameraMove = true
+            if (lockMapZoom) {
+                // Never zoom out when zoom is locked; center on route start instead
+                val startPt = boundsPoints.first()
+                mapView.controller.animateTo(GeoPoint(startPt.lat, startPt.lng))
+                kotlinx.coroutines.delay(400L)
+            } else {
+                isManualZoomLocked = false
+                val geoPoints = boundsPoints.map { GeoPoint(it.lat, it.lng) }
+                val bbox = BoundingBox.fromGeoPointsSafe(geoPoints)
+                val paddingPx = (78 * context.resources.displayMetrics.density).toInt()
+                mapView.post {
+                    if (mapView.width > 0 && mapView.height > 0) {
+                        mapView.zoomToBoundingBox(bbox, true, paddingPx)
+                    }
                 }
+                kotlinx.coroutines.delay(500L)
             }
+            gestureState.isProgrammaticCameraMove = false
         }
     }
 
     LaunchedEffect(mapZoomCommand?.requestId) {
         val cmd = mapZoomCommand ?: return@LaunchedEffect
-        val targetZoom = (mapView.zoomLevelDouble + cmd.delta).coerceIn(4.0, 20.0)
-        manualZoomHoldUntilMs = System.currentTimeMillis() + 12_000L
+        val baseZoom = if (lockMapZoom) lockedZoomLevel else mapView.zoomLevelDouble
+        val targetZoom = (baseZoom + cmd.delta).coerceIn(4.0, 20.0)
+        isManualZoomLocked = true
+        zoomInteractionPauseUntilMs = System.currentTimeMillis() + 1_500L
         liveZoomLevel = targetZoom
-        mapView.controller.zoomTo(targetZoom, 240L)
+        gestureState.isProgrammaticCameraMove = true
+        if (lockMapZoom) {
+            // Allow intentional +/- step and immediately re-lock at the new zoom level
+            lockedZoomLevel = targetZoom
+            mapView.minZoomLevel = 4.0
+            mapView.maxZoomLevel = 20.0
+            mapView.controller.setZoom(targetZoom)
+            mapView.minZoomLevel = targetZoom
+            mapView.maxZoomLevel = targetZoom
+            kotlinx.coroutines.delay(180L)
+        } else {
+            // Zoom strictly in place around current map center without panning or rotating
+            mapView.controller.zoomTo(targetZoom, 220L)
+            kotlinx.coroutines.delay(280L)
+        }
+        gestureState.isProgrammaticCameraMove = false
     }
 
-    // Vehicle follow + Auto-Zoom by speed + 3D forward look-ahead camera center
+    // Vehicle follow + Auto-Zoom by speed (respects lockMapZoom & manual zoom interactions)
     LaunchedEffect(
         telemetry.coordinate,
         telemetry.speedKmh,
         followVehicle,
         autoZoomBySpeed,
-        mapCameraView
+        mapCameraView,
+        lockMapZoom
     ) {
-        if (followVehicle) {
+        if (followVehicle &&
+            !gestureState.isUserTouching &&
+            System.currentTimeMillis() >= zoomInteractionPauseUntilMs
+        ) {
             val targetPoint = if (mapCameraView == MapCameraView.VIEW_3D && telemetry.speedKmh >= 5) {
                 offsetCoordinateAhead(
                     origin = telemetry.coordinate,
@@ -240,7 +404,8 @@ fun OsmNavigationMap(
                 telemetry.coordinate
             }
 
-            val allowAutoZoom = autoZoomBySpeed && System.currentTimeMillis() >= manualZoomHoldUntilMs
+            val allowAutoZoom = autoZoomBySpeed && !lockMapZoom && !isManualZoomLocked
+            gestureState.isProgrammaticCameraMove = true
             if (allowAutoZoom) {
                 val targetZoom = when {
                     telemetry.speedKmh < 25 -> if (mapCameraView == MapCameraView.VIEW_3D) 17.5 else 16.9
@@ -258,8 +423,10 @@ fun OsmNavigationMap(
                     mapView.controller.animateTo(GeoPoint(targetPoint.lat, targetPoint.lng))
                 }
             } else {
-                mapView.controller.animateTo(GeoPoint(targetPoint.lat, targetPoint.lng))
+                // Keep locked / chosen zoom level 100% fixed while live navigation smoothly follows vehicle
+                mapView.controller.setCenter(GeoPoint(targetPoint.lat, targetPoint.lng))
             }
+            gestureState.isProgrammaticCameraMove = false
         }
     }
 
@@ -277,11 +444,25 @@ fun OsmNavigationMap(
                 if (darkMapEnabled) TilesOverlay.INVERT_COLORS else null
             )
 
-            val targetOrientation = -CardinalDirection.normalizeBearing(mapBearingDegrees)
-            val currentOrientation = view.mapOrientation
-            val angleDiff = abs(((targetOrientation - currentOrientation + 540f) % 360f) - 180f)
-            if (angleDiff > 0.5f) {
-                view.setMapOrientation(targetOrientation)
+            // Enforce locked zoom level defensively on every frame when lockMapZoom is enabled
+            if (lockMapZoom) {
+                if (view.minZoomLevel != lockedZoomLevel) view.minZoomLevel = lockedZoomLevel
+                if (view.maxZoomLevel != lockedZoomLevel) view.maxZoomLevel = lockedZoomLevel
+                if (abs(view.zoomLevelDouble - lockedZoomLevel) > 0.05) {
+                    gestureState.isProgrammaticCameraMove = true
+                    view.controller.setZoom(lockedZoomLevel)
+                    gestureState.isProgrammaticCameraMove = false
+                }
+            }
+
+            // Keep map orientation strictly fixed while user is touching or pinching to zoom
+            if (!gestureState.isUserTouching && !gestureState.isPinchZooming) {
+                val targetOrientation = -CardinalDirection.normalizeBearing(mapBearingDegrees)
+                val currentOrientation = view.mapOrientation
+                val angleDiff = abs(((targetOrientation - currentOrientation + 540f) % 360f) - 180f)
+                if (angleDiff > 0.5f) {
+                    view.setMapOrientation(targetOrientation)
+                }
             }
 
             view.overlays.clear()
@@ -520,6 +701,39 @@ fun OsmNavigationMap(
             view.invalidate()
         }
     )
+}
+
+private class MapGestureGuardState {
+    var isUserTouching: Boolean = false
+    var isProgrammaticCameraMove: Boolean = false
+    var hasTwoFingerAnchor: Boolean = false
+    var anchorSpan: Float = 0f
+    var anchorAngleDeg: Float = 0f
+    var isPinchZooming: Boolean = false
+    var rotationUnlocked: Boolean = false
+
+    fun startTwoFinger(event: MotionEvent) {
+        val dx = event.getX(1) - event.getX(0)
+        val dy = event.getY(1) - event.getY(0)
+        anchorSpan = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+        anchorAngleDeg = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
+        hasTwoFingerAnchor = true
+        isPinchZooming = false
+        rotationUnlocked = false
+    }
+
+    fun resetTwoFingerTracking() {
+        hasTwoFingerAnchor = false
+        isPinchZooming = false
+        rotationUnlocked = false
+    }
+}
+
+private fun shortestAngleDeltaDegrees(current: Float, anchor: Float): Float {
+    var diff = (current - anchor) % 360f
+    if (diff > 180f) diff -= 360f
+    if (diff < -180f) diff += 360f
+    return diff
 }
 
 private fun offsetCoordinateAhead(

@@ -1477,6 +1477,45 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         viewModelScope.launch { preferencesRepository.setAutoZoomBySpeed(enabled) }
     }
 
+    fun setLockMapZoom(enabled: Boolean) {
+        val context = getApplication<Application>()
+        viewModelScope.launch { preferencesRepository.setLockMapZoom(enabled) }
+        emitToast(
+            context.getString(
+                if (enabled) R.string.toast_map_zoom_locked else R.string.toast_map_zoom_unlocked
+            )
+        )
+    }
+
+    fun toggleLockMapZoom() {
+        setLockMapZoom(!_uiState.value.preferences.lockMapZoom)
+    }
+
+    fun setSpeedometerScale(scale: Float) {
+        val clamped = scale.coerceIn(0.70f, 1.45f)
+        viewModelScope.launch { preferencesRepository.setSpeedometerScale(clamped) }
+    }
+
+    fun cycleSpeedometerScale() {
+        val context = getApplication<Application>()
+        val presets = listOf(
+            0.80f to R.string.speedo_size_small,
+            1.00f to R.string.speedo_size_medium,
+            1.25f to R.string.speedo_size_large,
+            1.45f to R.string.speedo_size_xlarge
+        )
+        val current = _uiState.value.preferences.speedometerScale
+        val next = presets.firstOrNull { it.first > current + 0.04f } ?: presets.first()
+        viewModelScope.launch { preferencesRepository.setSpeedometerScale(next.first) }
+        emitToast(
+            context.getString(
+                R.string.toast_speedo_size_changed,
+                context.getString(next.second),
+                (next.first * 100f).toInt()
+            )
+        )
+    }
+
     fun setSignMarkerSize(size: SignMarkerSize) {
         viewModelScope.launch { preferencesRepository.setSignMarkerSize(size) }
     }

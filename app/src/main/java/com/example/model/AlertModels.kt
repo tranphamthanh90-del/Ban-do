@@ -417,6 +417,8 @@ data class AlertPreferences(
     val mapCameraView: MapCameraView = MapCameraView.VIEW_3D,
     val defaultOrientationMode: MapOrientationMode = MapOrientationMode.HEADING_UP,
     val autoZoomBySpeed: Boolean = true,
+    val lockMapZoom: Boolean = false,
+    val speedometerScale: Float = 1.0f,
     val signMarkerSize: SignMarkerSize = SignMarkerSize.MEDIUM,
     val autoDeclutterLowZoom: Boolean = true,
     val showCompassBeam: Boolean = true,

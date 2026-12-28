@@ -49,6 +49,8 @@ class AlertPreferencesRepository(private val context: Context) {
         val MAP_CAMERA_VIEW = stringPreferencesKey("map_camera_view")
         val DEFAULT_ORIENTATION_MODE = stringPreferencesKey("default_orientation_mode")
         val AUTO_ZOOM_BY_SPEED = booleanPreferencesKey("auto_zoom_by_speed")
+        val LOCK_MAP_ZOOM = booleanPreferencesKey("lock_map_zoom")
+        val SPEEDOMETER_SCALE = floatPreferencesKey("speedometer_scale")
         val SIGN_MARKER_SIZE = stringPreferencesKey("sign_marker_size")
         val AUTO_DECLUTTER_LOW_ZOOM = booleanPreferencesKey("auto_declutter_low_zoom")
         val SHOW_COMPASS_BEAM = booleanPreferencesKey("show_compass_beam")
@@ -100,6 +102,8 @@ class AlertPreferencesRepository(private val context: Context) {
             mapCameraView = cameraView,
             defaultOrientationMode = defaultOrientation,
             autoZoomBySpeed = prefs[Keys.AUTO_ZOOM_BY_SPEED] ?: true,
+            lockMapZoom = prefs[Keys.LOCK_MAP_ZOOM] ?: false,
+            speedometerScale = (prefs[Keys.SPEEDOMETER_SCALE] ?: 1.0f).coerceIn(0.70f, 1.45f),
             signMarkerSize = signSize,
             autoDeclutterLowZoom = prefs[Keys.AUTO_DECLUTTER_LOW_ZOOM] ?: true,
             showCompassBeam = prefs[Keys.SHOW_COMPASS_BEAM] ?: true,
@@ -161,6 +165,16 @@ class AlertPreferencesRepository(private val context: Context) {
 
     suspend fun setAutoZoomBySpeed(enabled: Boolean) {
         context.alertDataStore.edit { it[Keys.AUTO_ZOOM_BY_SPEED] = enabled }
+    }
+
+    suspend fun setLockMapZoom(enabled: Boolean) {
+        context.alertDataStore.edit { it[Keys.LOCK_MAP_ZOOM] = enabled }
+    }
+
+    suspend fun setSpeedometerScale(scale: Float) {
+        context.alertDataStore.edit {
+            it[Keys.SPEEDOMETER_SCALE] = scale.coerceIn(0.70f, 1.45f)
+        }
     }
 
     suspend fun setSignMarkerSize(size: SignMarkerSize) {

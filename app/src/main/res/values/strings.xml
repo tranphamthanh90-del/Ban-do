@@ -296,4 +296,20 @@
     <string name="toast_reroute_updated">Đã cập nhật lộ trình mới theo hướng đi hiện tại</string>
     <string name="toast_receiving_shared_gmap">Đang nhận địa điểm chia sẻ từ Google Maps…</string>
     <string name="toast_shared_gmap_error">Không đọc được địa điểm chia sẻ. Vui lòng kiểm tra mạng hoặc thử lại.</string>
+
+    <!-- Map Zoom Lock & Adjustable Speedometer HUD -->
+    <string name="map_zoom_lock_cd">Khóa mức thu phóng bản đồ</string>
+    <string name="map_zoom_unlock_cd">Mở khóa thu phóng bản đồ</string>
+    <string name="map_settings_lock_zoom_title">Khóa bản đồ không bị thu nhỏ</string>
+    <string name="map_settings_lock_zoom_desc">Giữ cố định mức thu phóng hiện tại trong khi dẫn đường và xoay bản đồ vẫn hoạt động</string>
+    <string name="toast_map_zoom_locked">Đã khóa mức thu phóng bản đồ — điều hướng vẫn hoạt động</string>
+    <string name="toast_map_zoom_unlocked">Đã mở khóa thu phóng bản đồ</string>
+    <string name="map_settings_speedo_size_title">Kích thước ô thông báo tốc độ</string>
+    <string name="map_settings_speedo_size_format">%1$d%%</string>
+    <string name="speedo_size_small">Nhỏ</string>
+    <string name="speedo_size_medium">Vừa</string>
+    <string name="speedo_size_large">Lớn</string>
+    <string name="speedo_size_xlarge">Rất lớn</string>
+    <string name="speedo_resize_cd">Chạm để đổi nhanh kích thước ô thông báo tốc độ</string>
+    <string name="toast_speedo_size_changed">Cỡ ô tốc độ: %1$s (%2$d%%)</string>
 </resources>

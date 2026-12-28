@@ -84,6 +84,7 @@ fun TrafficAlertScreen(
             darkMapEnabled = uiState.isDarkMapEffective,
             mapCameraView = uiState.preferences.mapCameraView,
             autoZoomBySpeed = uiState.preferences.autoZoomBySpeed,
+            lockMapZoom = uiState.preferences.lockMapZoom,
             signMarkerSize = uiState.preferences.signMarkerSize,
             autoDeclutterLowZoom = uiState.preferences.autoDeclutterLowZoom,
             showCompassBeam = uiState.preferences.showCompassBeam,
@@ -184,11 +185,13 @@ fun TrafficAlertScreen(
             }
         }
 
-        // 2b. On-screen Map Zoom Controls (+ / -) on the unobstructed middle-left edge (hidden in PiP)
+        // 2b. On-screen Map Zoom Controls (+ / - / Lock) on the unobstructed middle-left edge (hidden in PiP)
         if (!isInPipMode && uiState.searchSuggestions.isEmpty()) {
             MapZoomControls(
+                isZoomLocked = uiState.preferences.lockMapZoom,
                 onZoomIn = { viewModel.zoomInMap() },
                 onZoomOut = { viewModel.zoomOutMap() },
+                onToggleZoomLock = { viewModel.toggleLockMapZoom() },
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .padding(start = 12.dp)
@@ -266,7 +269,9 @@ fun TrafficAlertScreen(
                     isOverspeeding = uiState.isOverspeeding,
                     isDangerAlertActive = uiState.isDangerAlertActive,
                     isInPipMode = isInPipMode,
-                    onToggleVehicleProfile = { viewModel.toggleVehicleProfile() }
+                    speedometerScale = uiState.preferences.speedometerScale,
+                    onToggleVehicleProfile = { viewModel.toggleVehicleProfile() },
+                    onCycleSpeedometerSize = { viewModel.cycleSpeedometerScale() }
                 )
 
                 HeadingDirectionBadge(
@@ -345,6 +350,8 @@ fun TrafficAlertScreen(
             onMapCameraViewChanged = { viewModel.setMapCameraView(it) },
             onDefaultOrientationChanged = { viewModel.setDefaultOrientationMode(it) },
             onAutoZoomChanged = { viewModel.setAutoZoomBySpeed(it) },
+            onLockMapZoomChanged = { viewModel.setLockMapZoom(it) },
+            onSpeedometerScaleChanged = { viewModel.setSpeedometerScale(it) },
             onSignMarkerSizeChanged = { viewModel.setSignMarkerSize(it) },
             onAutoDeclutterChanged = { viewModel.setAutoDeclutterLowZoom(it) },
             onShowCompassBeamChanged = { viewModel.setShowCompassBeam(it) },

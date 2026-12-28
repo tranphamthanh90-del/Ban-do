@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.MyLocation
@@ -42,6 +43,7 @@ import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.ScreenLockPortrait
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.TwoWheeler
 import androidx.compose.material.icons.rounded.Upload
@@ -355,6 +357,8 @@ fun AlertSettingsBottomSheet(
     onMapCameraViewChanged: (MapCameraView) -> Unit,
     onDefaultOrientationChanged: (MapOrientationMode) -> Unit,
     onAutoZoomChanged: (Boolean) -> Unit,
+    onLockMapZoomChanged: (Boolean) -> Unit,
+    onSpeedometerScaleChanged: (Float) -> Unit,
     onSignMarkerSizeChanged: (SignMarkerSize) -> Unit,
     onAutoDeclutterChanged: (Boolean) -> Unit,
     onShowCompassBeamChanged: (Boolean) -> Unit,
@@ -715,7 +719,75 @@ fun AlertSettingsBottomSheet(
                             }
                         }
 
+                        // 5. Adjustable Speedometer HUD Box Size (Slider + 4 Quick Presets)
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Speed,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.map_settings_speedo_size_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = stringResource(
+                                        R.string.map_settings_speedo_size_format,
+                                        (preferences.speedometerScale * 100f).roundToInt()
+                                    ),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Slider(
+                                value = preferences.speedometerScale.coerceIn(0.70f, 1.45f),
+                                onValueChange = onSpeedometerScaleChanged,
+                                valueRange = 0.70f..1.45f,
+                                steps = 14,
+                                modifier = Modifier.testTag("setting_speedo_scale_slider")
+                            )
+                            val speedoPresets = listOf(
+                                0.80f to R.string.speedo_size_small,
+                                1.00f to R.string.speedo_size_medium,
+                                1.25f to R.string.speedo_size_large,
+                                1.45f to R.string.speedo_size_xlarge
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                speedoPresets.forEach { (presetScale, labelRes) ->
+                                    val isPresetSelected = kotlin.math.abs(preferences.speedometerScale - presetScale) < 0.04f
+                                    FilterChip(
+                                        selected = isPresetSelected,
+                                        onClick = { onSpeedometerScaleChanged(presetScale) },
+                                        label = { Text(stringResource(labelRes)) },
+                                        modifier = Modifier.testTag("speedo_preset_${(presetScale * 100).roundToInt()}")
+                                    )
+                                }
+                            }
+                        }
+
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
+                        SettingSwitchRow(
+                            icon = Icons.Rounded.Lock,
+                            title = stringResource(R.string.map_settings_lock_zoom_title),
+                            subtitle = stringResource(R.string.map_settings_lock_zoom_desc),
+                            checked = preferences.lockMapZoom,
+                            onCheckedChange = onLockMapZoomChanged,
+                            testTag = "setting_lock_zoom_switch"
+                        )
 
                         SettingSwitchRow(
                             icon = Icons.Rounded.ZoomInMap,
