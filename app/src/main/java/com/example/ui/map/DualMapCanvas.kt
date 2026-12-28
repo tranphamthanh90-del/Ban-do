@@ -13,10 +13,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -24,226 +23,53 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.model.AlertPoint
 import com.example.model.AlertType
+import com.example.model.CameraBoundsTarget
 import com.example.model.CameraFocusTarget
 import com.example.model.DrivingTelemetry
-import com.example.model.RouteOverlayState
-import com.example.ui.theme.AlertCameraRed
-import com.example.ui.theme.AlertNoStopAmber
-import com.example.ui.theme.AlertSpeedAzure
-import com.example.ui.theme.NavRouteBlue
-import com.google.android.gms.maps.CameraUpdateFactory
-import com.google.android.gms.maps.model.BitmapDescriptorFactory
-import com.google.android.gms.maps.model.CameraPosition
-import com.google.android.gms.maps.model.LatLng
-import com.google.android.gms.maps.model.MapStyleOptions
-import com.google.maps.android.compose.Circle
-import com.google.maps.android.compose.GoogleMap
-import com.google.maps.android.compose.MapProperties
-import com.google.maps.android.compose.MapUiSettings
-import com.google.maps.android.compose.Marker
-import com.google.maps.android.compose.MarkerState
-import com.google.maps.android.compose.Polyline
-import com.google.maps.android.compose.rememberCameraPositionState
+import com.example.model.GeoCoordinate
+import com.example.model.NavigationRoute
 import org.osmdroid.config.Configuration
+import org.osmdroid.events.MapEventsReceiver
 import org.osmdroid.events.MapListener
 import org.osmdroid.events.ScrollEvent
 import org.osmdroid.events.ZoomEvent
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
+import org.osmdroid.util.BoundingBox
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.CustomZoomButtonsController
 import org.osmdroid.views.MapView
-import org.osmdroid.views.overlay.Marker as OsmMarker
+import org.osmdroid.views.overlay.MapEventsOverlay
+import org.osmdroid.views.overlay.Marker
 import org.osmdroid.views.overlay.Polygon
-import org.osmdroid.views.overlay.Polyline as OsmPolyline
+import org.osmdroid.views.overlay.Polyline
 import org.osmdroid.views.overlay.TilesOverlay
 import java.io.File
 
 @Composable
-fun DualMapCanvas(
-    useGoogleMaps: Boolean,
+fun OsmNavigationMap(
     telemetry: DrivingTelemetry,
     alertPoints: List<AlertPoint>,
-    routeState: RouteOverlayState,
-    radiusMultiplier: Float,
-    darkMapEnabled: Boolean,
-    hasLocationPermission: Boolean,
-    followVehicle: Boolean,
-    cameraFocusTarget: CameraFocusTarget?,
-    isInPipMode: Boolean,
-    onSelectPoint: (AlertPoint) -> Unit,
-    onUserDragMap: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    if (useGoogleMaps) {
-        GoogleMapSurface(
-            telemetry = telemetry,
-            alertPoints = alertPoints,
-            routeState = routeState,
-            radiusMultiplier = radiusMultiplier,
-            darkMapEnabled = darkMapEnabled,
-            hasLocationPermission = hasLocationPermission,
-            followVehicle = followVehicle,
-            cameraFocusTarget = cameraFocusTarget,
-            isInPipMode = isInPipMode,
-            onSelectPoint = onSelectPoint,
-            modifier = modifier
-        )
-    } else {
-        OsmMapSurface(
-            telemetry = telemetry,
-            alertPoints = alertPoints,
-            routeState = routeState,
-            radiusMultiplier = radiusMultiplier,
-            darkMapEnabled = darkMapEnabled,
-            followVehicle = followVehicle,
-            cameraFocusTarget = cameraFocusTarget,
-            onSelectPoint = onSelectPoint,
-            onUserDragMap = onUserDragMap,
-            modifier = modifier
-        )
-    }
-}
-
-@Composable
-private fun GoogleMapSurface(
-    telemetry: DrivingTelemetry,
-    alertPoints: List<AlertPoint>,
-    routeState: RouteOverlayState,
-    radiusMultiplier: Float,
-    darkMapEnabled: Boolean,
-    hasLocationPermission: Boolean,
-    followVehicle: Boolean,
-    cameraFocusTarget: CameraFocusTarget?,
-    isInPipMode: Boolean,
-    onSelectPoint: (AlertPoint) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val cameraPositionState = rememberCameraPositionState {
-        position = CameraPosition.Builder()
-            .target(LatLng(telemetry.coordinate.lat, telemetry.coordinate.lng))
-            .zoom(16f)
-            .tilt(45f)
-            .build()
-    }
-
-    LaunchedEffect(telemetry.coordinate, telemetry.bearing, followVehicle) {
-        if (followVehicle) {
-            val camPos = CameraPosition.Builder()
-                .target(LatLng(telemetry.coordinate.lat, telemetry.coordinate.lng))
-                .zoom(if (isInPipMode) 16.5f else 17f)
-                .bearing(telemetry.bearing)
-                .tilt(45f)
-                .build()
-            cameraPositionState.animate(
-                update = CameraUpdateFactory.newCameraPosition(camPos),
-                durationMs = 450
-            )
-        }
-    }
-
-    LaunchedEffect(cameraFocusTarget?.requestId) {
-        val target = cameraFocusTarget ?: return@LaunchedEffect
-        val camPos = CameraPosition.Builder()
-            .target(LatLng(target.coordinate.lat, target.coordinate.lng))
-            .zoom(target.zoom)
-            .bearing(target.bearing)
-            .tilt(35f)
-            .build()
-        cameraPositionState.animate(
-            update = CameraUpdateFactory.newCameraPosition(camPos),
-            durationMs = 600
-        )
-    }
-
-    val mapStyleOptions = remember(darkMapEnabled) {
-        if (darkMapEnabled) MapStyleOptions(DARK_GOOGLE_MAP_STYLE_JSON) else null
-    }
-
-    GoogleMap(
-        modifier = modifier.fillMaxSize(),
-        cameraPositionState = cameraPositionState,
-        properties = MapProperties(
-            isMyLocationEnabled = hasLocationPermission && !telemetry.isSimulated,
-            isTrafficEnabled = true,
-            mapStyleOptions = mapStyleOptions
-        ),
-        uiSettings = MapUiSettings(
-            compassEnabled = !isInPipMode,
-            myLocationButtonEnabled = false,
-            zoomControlsEnabled = false,
-            mapToolbarEnabled = false
-        )
-    ) {
-        alertPoints.forEach { point ->
-            key(point.id) {
-                val position = LatLng(point.lat, point.lng)
-                val hue = when (point.type) {
-                    AlertType.SPEED_CAMERA -> BitmapDescriptorFactory.HUE_RED
-                    AlertType.NO_STOPPING -> BitmapDescriptorFactory.HUE_ORANGE
-                    AlertType.SPEED_ZONE -> BitmapDescriptorFactory.HUE_AZURE
-                }
-                val ringColor = when (point.type) {
-                    AlertType.SPEED_CAMERA -> AlertCameraRed
-                    AlertType.NO_STOPPING -> AlertNoStopAmber
-                    AlertType.SPEED_ZONE -> AlertSpeedAzure
-                }
-
-                Circle(
-                    center = position,
-                    radius = (point.alertRadiusMeters * radiusMultiplier).toDouble(),
-                    fillColor = ringColor.copy(alpha = 0.14f),
-                    strokeColor = ringColor.copy(alpha = 0.55f),
-                    strokeWidth = 3f
-                )
-
-                Marker(
-                    state = remember(point.id) { MarkerState(position = position) },
-                    title = point.type.defaultTitle,
-                    snippet = "${point.name} • Tối đa ${point.speedLimitKmh} km/h",
-                    icon = BitmapDescriptorFactory.defaultMarker(hue),
-                    onClick = {
-                        onSelectPoint(point)
-                        false
-                    }
-                )
-            }
-        }
-
-        if (routeState.isVisible && routeState.waypoints.size >= 2) {
-            Polyline(
-                points = routeState.waypoints.map { LatLng(it.lat, it.lng) },
-                color = NavRouteBlue,
-                width = 14f
-            )
-        }
-
-        if (telemetry.isSimulated) {
-            Marker(
-                state = MarkerState(
-                    position = LatLng(telemetry.coordinate.lat, telemetry.coordinate.lng)
-                ),
-                title = "Vị trí mô phỏng",
-                icon = BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_CYAN)
-            )
-        }
-    }
-}
-
-@Composable
-private fun OsmMapSurface(
-    telemetry: DrivingTelemetry,
-    alertPoints: List<AlertPoint>,
-    routeState: RouteOverlayState,
+    activeRoute: NavigationRoute?,
+    pinnedDestination: GeoCoordinate?,
+    pinnedDestinationName: String?,
     radiusMultiplier: Float,
     darkMapEnabled: Boolean,
     followVehicle: Boolean,
     cameraFocusTarget: CameraFocusTarget?,
+    cameraBoundsTarget: CameraBoundsTarget?,
     onSelectPoint: (AlertPoint) -> Unit,
+    onMapLongPress: (GeoCoordinate) -> Unit,
+    onMapSingleTap: () -> Unit,
     onUserDragMap: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+
+    val currentOnLongPress = rememberUpdatedState(onMapLongPress)
+    val currentOnSingleTap = rememberUpdatedState(onMapSingleTap)
+    val currentOnUserDrag = rememberUpdatedState(onUserDragMap)
+    val currentOnSelectPoint = rememberUpdatedState(onSelectPoint)
 
     remember(context) {
         val config = Configuration.getInstance()
@@ -251,6 +77,23 @@ private fun OsmMapSurface(
         config.osmdroidBasePath = File(context.cacheDir, "osmdroid")
         config.osmdroidTileCache = File(context.cacheDir, "osmdroid/tiles")
         true
+    }
+
+    val mapEventsOverlay = remember {
+        MapEventsOverlay(object : MapEventsReceiver {
+            override fun singleTapConfirmedHelper(p: GeoPoint?): Boolean {
+                currentOnSingleTap.value()
+                return false
+            }
+
+            override fun longPressHelper(p: GeoPoint?): Boolean {
+                if (p != null) {
+                    currentOnLongPress.value(GeoCoordinate(p.latitude, p.longitude))
+                    return true
+                }
+                return false
+            }
+        })
     }
 
     val mapView = remember {
@@ -265,7 +108,7 @@ private fun OsmMapSurface(
             addMapListener(object : MapListener {
                 override fun onScroll(event: ScrollEvent?): Boolean {
                     if (event != null && (event.x != 0 || event.y != 0)) {
-                        onUserDragMap()
+                        currentOnUserDrag.value()
                     }
                     return false
                 }
@@ -299,6 +142,20 @@ private fun OsmMapSurface(
         )
     }
 
+    LaunchedEffect(cameraBoundsTarget?.requestId) {
+        val boundsPoints = cameraBoundsTarget?.points ?: return@LaunchedEffect
+        if (boundsPoints.size >= 2) {
+            val geoPoints = boundsPoints.map { GeoPoint(it.lat, it.lng) }
+            val bbox = BoundingBox.fromGeoPointsSafe(geoPoints)
+            val paddingPx = (68 * context.resources.displayMetrics.density).toInt()
+            mapView.post {
+                if (mapView.width > 0 && mapView.height > 0) {
+                    mapView.zoomToBoundingBox(bbox, true, paddingPx)
+                }
+            }
+        }
+    }
+
     LaunchedEffect(telemetry.coordinate, followVehicle) {
         if (followVehicle) {
             mapView.controller.animateTo(
@@ -307,14 +164,9 @@ private fun OsmMapSurface(
         }
     }
 
-    val markerDrawables = remember(context) {
-        mapOf(
-            AlertType.SPEED_CAMERA to createAlertPinDrawable(context, AlertType.SPEED_CAMERA),
-            AlertType.NO_STOPPING to createAlertPinDrawable(context, AlertType.NO_STOPPING),
-            AlertType.SPEED_ZONE to createAlertPinDrawable(context, AlertType.SPEED_ZONE)
-        )
-    }
+    val pinCache = remember(context) { mutableMapOf<String, Drawable>() }
     val vehicleDrawable = remember(context) { createVehiclePuckDrawable(context) }
+    val destinationDrawable = remember(context) { createDestinationPinDrawable(context) }
 
     AndroidView(
         factory = { mapView },
@@ -325,18 +177,34 @@ private fun OsmMapSurface(
             )
 
             view.overlays.clear()
+            // 0. Base gesture overlay for long-press destination pinning
+            view.overlays.add(mapEventsOverlay)
 
-            // 1. Alert radius rings
+            val corridorIds = activeRoute?.corridorAlertIds.orEmpty()
+            val hasRoute = activeRoute != null
+
+            // 1. Alert radius rings (corridor alerts highlighted strongly)
             alertPoints.forEach { point ->
-                val fillHex = when (point.type) {
-                    AlertType.SPEED_CAMERA -> AndroidColor.argb(38, 211, 47, 47)
-                    AlertType.NO_STOPPING -> AndroidColor.argb(40, 255, 160, 0)
-                    AlertType.SPEED_ZONE -> AndroidColor.argb(36, 41, 121, 255)
+                val onCorridor = point.id in corridorIds
+                val alphaFill = when {
+                    !hasRoute -> 38
+                    onCorridor -> 56
+                    else -> 18
                 }
-                val strokeHex = when (point.type) {
-                    AlertType.SPEED_CAMERA -> AndroidColor.argb(175, 255, 59, 48)
-                    AlertType.NO_STOPPING -> AndroidColor.argb(180, 255, 179, 0)
-                    AlertType.SPEED_ZONE -> AndroidColor.argb(175, 41, 121, 255)
+                val alphaStroke = when {
+                    !hasRoute -> 175
+                    onCorridor -> 235
+                    else -> 80
+                }
+                val fillColor = when (point.type) {
+                    AlertType.SPEED_CAMERA -> AndroidColor.argb(alphaFill, 229, 57, 53)
+                    AlertType.NO_STOPPING -> AndroidColor.argb(alphaFill, 255, 160, 0)
+                    AlertType.SPEED_ZONE -> AndroidColor.argb(alphaFill, 41, 121, 255)
+                }
+                val strokeColor = when (point.type) {
+                    AlertType.SPEED_CAMERA -> AndroidColor.argb(alphaStroke, 255, 59, 48)
+                    AlertType.NO_STOPPING -> AndroidColor.argb(alphaStroke, 255, 179, 0)
+                    AlertType.SPEED_ZONE -> AndroidColor.argb(alphaStroke, 41, 121, 255)
                 }
 
                 val circle = Polygon(view).apply {
@@ -344,53 +212,88 @@ private fun OsmMapSurface(
                         GeoPoint(point.lat, point.lng),
                         (point.alertRadiusMeters * radiusMultiplier).toDouble()
                     )
-                    fillPaint.color = fillHex
-                    outlinePaint.color = strokeHex
-                    outlinePaint.strokeWidth = 3.5f
+                    fillPaint.color = fillColor
+                    outlinePaint.color = strokeColor
+                    outlinePaint.strokeWidth = if (onCorridor) 5f else 3f
                 }
                 view.overlays.add(circle)
             }
 
-            // 2. Demo Route Polyline
-            if (routeState.isVisible && routeState.waypoints.size >= 2) {
-                val routeOutline = OsmPolyline(view).apply {
-                    setPoints(routeState.waypoints.map { GeoPoint(it.lat, it.lng) })
-                    outlinePaint.color = AndroidColor.argb(180, 10, 15, 26)
-                    outlinePaint.strokeWidth = 18f
+            // 2. OSRM Real Route Polyline (outer dark casing + bright electric blue + cyan core)
+            if (activeRoute != null && activeRoute.polylinePoints.size >= 2) {
+                val geoPts = activeRoute.polylinePoints.map { GeoPoint(it.lat, it.lng) }
+
+                val routeCasing = Polyline(view).apply {
+                    setPoints(geoPts)
+                    outlinePaint.color = AndroidColor.argb(215, 10, 20, 42)
+                    outlinePaint.strokeWidth = 22f
                     outlinePaint.strokeCap = Paint.Cap.ROUND
                     outlinePaint.strokeJoin = Paint.Join.ROUND
                 }
-                val routeLine = OsmPolyline(view).apply {
-                    setPoints(routeState.waypoints.map { GeoPoint(it.lat, it.lng) })
+                val routePrimary = Polyline(view).apply {
+                    setPoints(geoPts)
                     outlinePaint.color = AndroidColor.parseColor("#2979FF")
-                    outlinePaint.strokeWidth = 11f
+                    outlinePaint.strokeWidth = 14f
                     outlinePaint.strokeCap = Paint.Cap.ROUND
                     outlinePaint.strokeJoin = Paint.Join.ROUND
                 }
-                view.overlays.add(routeOutline)
-                view.overlays.add(routeLine)
+                val routeHighlight = Polyline(view).apply {
+                    setPoints(geoPts)
+                    outlinePaint.color = AndroidColor.argb(145, 0, 229, 255)
+                    outlinePaint.strokeWidth = 5f
+                    outlinePaint.strokeCap = Paint.Cap.ROUND
+                    outlinePaint.strokeJoin = Paint.Join.ROUND
+                }
+                view.overlays.add(routeCasing)
+                view.overlays.add(routePrimary)
+                view.overlays.add(routeHighlight)
             }
 
             // 3. Alert Markers
             alertPoints.forEach { point ->
-                val marker = OsmMarker(view).apply {
+                val onCorridor = point.id in corridorIds
+                val cacheKey = "${point.type.name}_${point.speedLimitKmh}_$onCorridor"
+                val pinIcon = pinCache.getOrPut(cacheKey) {
+                    createAlertPinDrawable(
+                        context = context,
+                        type = point.type,
+                        speedLimitKmh = point.speedLimitKmh,
+                        highlighted = onCorridor
+                    )
+                }
+
+                val marker = Marker(view).apply {
                     position = GeoPoint(point.lat, point.lng)
                     title = point.type.defaultTitle
                     snippet = "${point.name} • Tối đa ${point.speedLimitKmh} km/h"
-                    setAnchor(OsmMarker.ANCHOR_CENTER, OsmMarker.ANCHOR_BOTTOM)
-                    icon = markerDrawables[point.type]
+                    setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                    icon = pinIcon
+                    alpha = if (hasRoute && !onCorridor) 0.58f else 1f
                     setOnMarkerClickListener { _, _ ->
-                        onSelectPoint(point)
+                        currentOnSelectPoint.value(point)
                         true
                     }
                 }
                 view.overlays.add(marker)
             }
 
-            // 4. Live Vehicle Position & Heading Puck
-            val vehicleMarker = OsmMarker(view).apply {
+            // 4. Destination Pin Marker
+            val destCoord = activeRoute?.destination ?: pinnedDestination
+            if (destCoord != null) {
+                val destMarker = Marker(view).apply {
+                    position = GeoPoint(destCoord.lat, destCoord.lng)
+                    title = activeRoute?.destinationName ?: pinnedDestinationName ?: "Điểm đến"
+                    setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                    icon = destinationDrawable
+                    setInfoWindow(null)
+                }
+                view.overlays.add(destMarker)
+            }
+
+            // 5. Live Vehicle Position & Heading Puck
+            val vehicleMarker = Marker(view).apply {
                 position = GeoPoint(telemetry.coordinate.lat, telemetry.coordinate.lng)
-                setAnchor(OsmMarker.ANCHOR_CENTER, OsmMarker.ANCHOR_CENTER)
+                setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
                 icon = vehicleDrawable
                 rotation = -telemetry.bearing
                 setInfoWindow(null)
@@ -402,10 +305,16 @@ private fun OsmMapSurface(
     )
 }
 
-private fun createAlertPinDrawable(context: Context, type: AlertType): Drawable {
+private fun createAlertPinDrawable(
+    context: Context,
+    type: AlertType,
+    speedLimitKmh: Int,
+    highlighted: Boolean
+): Drawable {
     val density = context.resources.displayMetrics.density
-    val width = (38 * density).toInt()
-    val height = (46 * density).toInt()
+    val scale = if (highlighted) 1.15f else 1.0f
+    val width = (38 * density * scale).toInt()
+    val height = (46 * density * scale).toInt()
     val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
 
@@ -417,17 +326,16 @@ private fun createAlertPinDrawable(context: Context, type: AlertType): Drawable 
     val glyph = when (type) {
         AlertType.SPEED_CAMERA -> "CAM"
         AlertType.NO_STOPPING -> "X"
-        AlertType.SPEED_ZONE -> "50"
+        AlertType.SPEED_ZONE -> speedLimitKmh.toString()
     }
 
     val cx = width / 2f
-    val radius = 15.5f * density
+    val radius = 15.5f * density * scale
     val cy = radius + 2f * density
 
-    // Pin pointer triangle
     val pointerPath = Path().apply {
-        moveTo(cx - 7f * density, cy + radius * 0.65f)
-        lineTo(cx + 7f * density, cy + radius * 0.65f)
+        moveTo(cx - 7f * density * scale, cy + radius * 0.65f)
+        lineTo(cx + 7f * density * scale, cy + radius * 0.65f)
         lineTo(cx, height - 2f * density)
         close()
     }
@@ -436,9 +344,9 @@ private fun createAlertPinDrawable(context: Context, type: AlertType): Drawable 
         style = Paint.Style.FILL
     }
     val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = AndroidColor.WHITE
+        color = if (highlighted) AndroidColor.parseColor("#00E5FF") else AndroidColor.WHITE
         style = Paint.Style.STROKE
-        strokeWidth = 2.5f * density
+        strokeWidth = (if (highlighted) 3.2f else 2.4f) * density
     }
 
     canvas.drawPath(pointerPath, fillPaint)
@@ -449,7 +357,7 @@ private fun createAlertPinDrawable(context: Context, type: AlertType): Drawable 
         color = AndroidColor.WHITE
         textAlign = Paint.Align.CENTER
         typeface = Typeface.DEFAULT_BOLD
-        textSize = if (type == AlertType.SPEED_CAMERA) 8.5f * density else 12.5f * density
+        textSize = (if (type == AlertType.SPEED_CAMERA) 8.5f else 12.0f) * density * scale
     }
     val textOffset = (textPaint.descent() + textPaint.ascent()) / 2f
     canvas.drawText(glyph, cx, cy - textOffset, textPaint)
@@ -457,41 +365,88 @@ private fun createAlertPinDrawable(context: Context, type: AlertType): Drawable 
     return BitmapDrawable(context.resources, bitmap)
 }
 
+private fun createDestinationPinDrawable(context: Context): Drawable {
+    val density = context.resources.displayMetrics.density
+    val width = (44 * density).toInt()
+    val height = (54 * density).toInt()
+    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+
+    val cx = width / 2f
+    val radius = 16.5f * density
+    val cy = radius + 3f * density
+
+    val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = AndroidColor.argb(90, 0, 0, 0)
+        style = Paint.Style.FILL
+    }
+    canvas.drawOval(
+        cx - 10f * density,
+        height - 7f * density,
+        cx + 10f * density,
+        height - 1f * density,
+        shadowPaint
+    )
+
+    val pinBody = Path().apply {
+        moveTo(cx - radius * 0.72f, cy + radius * 0.55f)
+        lineTo(cx + radius * 0.72f, cy + radius * 0.55f)
+        lineTo(cx, height - 4f * density)
+        close()
+    }
+    val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = AndroidColor.parseColor("#00E676")
+        style = Paint.Style.FILL
+    }
+    val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = AndroidColor.WHITE
+        style = Paint.Style.STROKE
+        strokeWidth = 3f * density
+    }
+    val innerDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = AndroidColor.parseColor("#0A0F1A")
+        style = Paint.Style.FILL
+    }
+
+    canvas.drawPath(pinBody, fillPaint)
+    canvas.drawCircle(cx, cy, radius, fillPaint)
+    canvas.drawCircle(cx, cy, radius - 1.2f * density, borderPaint)
+    canvas.drawCircle(cx, cy, 6.2f * density, innerDotPaint)
+
+    return BitmapDrawable(context.resources, bitmap)
+}
+
 private fun createVehiclePuckDrawable(context: Context): Drawable {
     val density = context.resources.displayMetrics.density
-    val size = (40 * density).toInt()
+    val size = (42 * density).toInt()
     val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
     val cx = size / 2f
     val cy = size / 2f
 
-    // Soft cyan radar halo
     val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = AndroidColor.argb(64, 0, 229, 255)
+        color = AndroidColor.argb(72, 0, 229, 255)
         style = Paint.Style.FILL
     }
-    canvas.drawCircle(cx, cy, 18f * density, haloPaint)
+    canvas.drawCircle(cx, cy, 19f * density, haloPaint)
 
-    // Outer white puck border
     val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = AndroidColor.WHITE
         style = Paint.Style.FILL
     }
-    canvas.drawCircle(cx, cy, 12f * density, ringPaint)
+    canvas.drawCircle(cx, cy, 12.5f * density, ringPaint)
 
-    // Inner cobalt core
     val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = AndroidColor.parseColor("#0284C7")
         style = Paint.Style.FILL
     }
-    canvas.drawCircle(cx, cy, 9.5f * density, corePaint)
+    canvas.drawCircle(cx, cy, 9.8f * density, corePaint)
 
-    // Forward chevron arrow
     val arrow = Path().apply {
-        moveTo(cx, cy - 6.5f * density)
-        lineTo(cx + 5f * density, cy + 4.5f * density)
-        lineTo(cx, cy + 2f * density)
-        lineTo(cx - 5f * density, cy + 4.5f * density)
+        moveTo(cx, cy - 6.8f * density)
+        lineTo(cx + 5.2f * density, cy + 4.8f * density)
+        lineTo(cx, cy + 2.2f * density)
+        lineTo(cx - 5.2f * density, cy + 4.8f * density)
         close()
     }
     val arrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -502,14 +457,3 @@ private fun createVehiclePuckDrawable(context: Context): Drawable {
 
     return BitmapDrawable(context.resources, bitmap)
 }
-
-private const val DARK_GOOGLE_MAP_STYLE_JSON = """
-[
-  {"elementType":"geometry","stylers":[{"color":"#1d2c4d"}]},
-  {"elementType":"labels.text.fill","stylers":[{"color":"#8ec3b9"}]},
-  {"elementType":"labels.text.stroke","stylers":[{"color":"#1a3646"}]},
-  {"featureType":"road","elementType":"geometry","stylers":[{"color":"#304a7d"}]},
-  {"featureType":"road.highway","elementType":"geometry","stylers":[{"color":"#2c6675"}]},
-  {"featureType":"water","elementType":"geometry","stylers":[{"color":"#0e1626"}]}
-]
-"""

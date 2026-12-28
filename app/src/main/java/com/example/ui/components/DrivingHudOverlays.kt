@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AltRoute
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Directions
 import androidx.compose.material.icons.rounded.DoNotDisturbOn
 import androidx.compose.material.icons.rounded.GpsFixed
 import androidx.compose.material.icons.rounded.GpsNotFixed
@@ -75,7 +76,6 @@ import com.example.model.ActiveAlert
 import com.example.model.AlertPoint
 import com.example.model.AlertType
 import com.example.model.DrivingTelemetry
-import com.example.model.RouteOverlayState
 import com.example.ui.theme.AlertCameraRed
 import com.example.ui.theme.AlertNoStopAmber
 import com.example.ui.theme.AlertSpeedAzure
@@ -92,16 +92,17 @@ import com.example.ui.theme.TrafficSignWhite
 @Composable
 fun TopStatusBar(
     telemetry: DrivingTelemetry,
-    useGoogleMaps: Boolean,
+    showSimButton: Boolean,
     onToggleSimulation: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Row(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .widthIn(max = 580.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Telemetry & Map source status pill
         Surface(
             color = if (telemetry.isSimulated) AlertNoStopAmber else CockpitGlass,
             contentColor = if (telemetry.isSimulated) CockpitObsidian else Color.White,
@@ -114,7 +115,7 @@ fun TopStatusBar(
             modifier = Modifier.testTag("telemetry_status_pill")
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -155,11 +156,7 @@ fun TopStatusBar(
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
                         Text(
-                            text = if (useGoogleMaps) {
-                                stringResource(R.string.map_engine_google)
-                            } else {
-                                stringResource(R.string.map_engine_osm)
-                            },
+                            text = stringResource(R.string.map_engine_osm),
                             style = MaterialTheme.typography.labelSmall,
                             color = CyanAccent
                         )
@@ -168,37 +165,38 @@ fun TopStatusBar(
             }
         }
 
-        // Safety Simulation Mode Toggle (48dp touch height)
-        FilledTonalButton(
-            onClick = onToggleSimulation,
-            shape = RoundedCornerShape(24.dp),
-            colors = ButtonDefaults.filledTonalButtonColors(
-                containerColor = if (telemetry.isSimulated) SpeedDangerRed else CockpitGlass,
-                contentColor = Color.White
-            ),
-            border = BorderStroke(
-                1.dp,
-                if (telemetry.isSimulated) Color.White.copy(alpha = 0.4f) else CockpitBorder
-            ),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-            modifier = Modifier
-                .height(48.dp)
-                .testTag("safety_sim_button")
-        ) {
-            Icon(
-                imageVector = if (telemetry.isSimulated) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-                text = if (telemetry.isSimulated) {
-                    stringResource(R.string.action_stop_sim)
-                } else {
-                    stringResource(R.string.sim_mode_short)
-                },
-                style = MaterialTheme.typography.labelLarge
-            )
+        if (showSimButton) {
+            FilledTonalButton(
+                onClick = onToggleSimulation,
+                shape = RoundedCornerShape(24.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = if (telemetry.isSimulated) SpeedDangerRed else CockpitGlass,
+                    contentColor = Color.White
+                ),
+                border = BorderStroke(
+                    1.dp,
+                    if (telemetry.isSimulated) Color.White.copy(alpha = 0.4f) else CockpitBorder
+                ),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("safety_sim_button")
+            ) {
+                Icon(
+                    imageVector = if (telemetry.isSimulated) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (telemetry.isSimulated) {
+                        stringResource(R.string.action_stop_sim)
+                    } else {
+                        stringResource(R.string.sim_mode_short)
+                    },
+                    style = MaterialTheme.typography.labelLarge
+                )
+            }
         }
     }
 }
@@ -262,7 +260,7 @@ fun TopAlertBanner(
             color = Color.Transparent,
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 560.dp)
+                .widthIn(max = 580.dp)
                 .testTag("active_alert_banner")
         ) {
             Box(
@@ -270,17 +268,17 @@ fun TopAlertBanner(
                     .background(bannerGradient)
                     .padding(
                         horizontal = if (isInPipMode) 10.dp else 14.dp,
-                        vertical = if (isInPipMode) 6.dp else 12.dp
+                        vertical = if (isInPipMode) 6.dp else 10.dp
                     )
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(if (isInPipMode) 4.dp else 8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(if (isInPipMode) 4.dp else 6.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(if (isInPipMode) 6.dp else 12.dp)
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(if (isInPipMode) 24.dp else 40.dp)
+                                .size(if (isInPipMode) 24.dp else 36.dp)
                                 .clip(CircleShape)
                                 .background(contentColor.copy(alpha = 0.16f)),
                             contentAlignment = Alignment.Center
@@ -293,7 +291,7 @@ fun TopAlertBanner(
                                 },
                                 contentDescription = null,
                                 tint = contentColor,
-                                modifier = Modifier.size(if (isInPipMode) 15.dp else 22.dp)
+                                modifier = Modifier.size(if (isInPipMode) 15.dp else 20.dp)
                             )
                         }
 
@@ -378,20 +376,19 @@ fun SpeedometerHudCluster(
     ) {
         Row(
             modifier = Modifier.padding(
-                horizontal = if (isInPipMode) 10.dp else 16.dp,
-                vertical = if (isInPipMode) 8.dp else 12.dp
+                horizontal = if (isInPipMode) 10.dp else 14.dp,
+                vertical = if (isInPipMode) 8.dp else 10.dp
             ),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(if (isInPipMode) 10.dp else 14.dp)
+            horizontalArrangement = Arrangement.spacedBy(if (isInPipMode) 10.dp else 12.dp)
         ) {
-            // Digital Speed Readout
             Column(horizontalAlignment = Alignment.Start) {
                 Text(
                     text = speedKmh.toString(),
                     style = if (isInPipMode) {
                         MaterialTheme.typography.displayMedium.copy(fontSize = 26.sp, lineHeight = 28.sp)
                     } else {
-                        MaterialTheme.typography.displayLarge
+                        MaterialTheme.typography.displayLarge.copy(fontSize = 38.sp, lineHeight = 42.sp)
                     },
                     color = speedColor,
                     modifier = Modifier.testTag("current_speed_text")
@@ -403,10 +400,9 @@ fun SpeedometerHudCluster(
                 )
             }
 
-            // Authentic Vietnamese Circular Speed Limit Sign
             SpeedLimitSignBadge(
                 speedLimitKmh = speedLimitKmh,
-                diameterDp = if (isInPipMode) 40 else 56
+                diameterDp = if (isInPipMode) 40 else 52
             )
         }
     }
@@ -419,11 +415,11 @@ fun SpeedLimitSignBadge(
     modifier: Modifier = Modifier
 ) {
     val cdText = stringResource(R.string.speed_limit_cd, speedLimitKmh)
-    val borderWidth = if (diameterDp <= 42) 4.dp else 5.5.dp
+    val borderWidth = if (diameterDp <= 42) 4.dp else 5.dp
     val fontSize = when {
         diameterDp <= 36 -> 12.sp
         diameterDp <= 44 -> 14.sp
-        else -> 19.sp
+        else -> 18.sp
     }
 
     Box(
@@ -450,22 +446,21 @@ fun SpeedLimitSignBadge(
 @Composable
 fun CockpitActionRail(
     voiceEnabled: Boolean,
-    isRouteVisible: Boolean,
+    hasActiveRoute: Boolean,
     isFollowingVehicle: Boolean,
     onToggleVoice: () -> Unit,
     onRecenter: () -> Unit,
     onOpenAlertsList: () -> Unit,
     onOpenSettings: () -> Unit,
-    onToggleDemoRoute: () -> Unit,
+    onRequestDemoRoute: () -> Unit,
     onEnterPip: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(
         modifier = modifier,
         horizontalAlignment = Alignment.End,
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Quick circular glass cockpit tools (guaranteed 48dp touch targets)
         HudIconActionButton(
             icon = if (voiceEnabled) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeOff,
             contentDescription = stringResource(
@@ -500,40 +495,32 @@ fun CockpitActionRail(
             testTag = "settings_button"
         )
 
-        Spacer(modifier = Modifier.height(4.dp))
-
-        // Primary action: Demo Route ("Chỉ đường mẫu")
-        Button(
-            onClick = onToggleDemoRoute,
-            shape = RoundedCornerShape(16.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = if (isRouteVisible) CockpitGlass else NavRouteBlue,
-                contentColor = Color.White
-            ),
-            border = BorderStroke(
-                1.dp,
-                if (isRouteVisible) NavRouteBlue else Color.White.copy(alpha = 0.25f)
-            ),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-            modifier = Modifier
-                .height(48.dp)
-                .testTag("demo_route_button")
-        ) {
-            Icon(
-                imageVector = if (isRouteVisible) Icons.Rounded.Close else Icons.Rounded.AltRoute,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-                text = stringResource(
-                    if (isRouteVisible) R.string.action_clear_route else R.string.action_demo_route
+        if (!hasActiveRoute) {
+            Button(
+                onClick = onRequestDemoRoute,
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = NavRouteBlue,
+                    contentColor = Color.White
                 ),
-                style = MaterialTheme.typography.labelLarge
-            )
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("demo_route_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AltRoute,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = stringResource(R.string.action_demo_route),
+                    style = MaterialTheme.typography.labelLarge
+                )
+            }
         }
 
-        // Primary action: Picture-in-Picture ("Bong bóng PiP")
         FilledTonalButton(
             onClick = onEnterPip,
             shape = RoundedCornerShape(16.dp),
@@ -542,7 +529,7 @@ fun CockpitActionRail(
                 contentColor = CyanAccent
             ),
             border = BorderStroke(1.dp, CyanAccent.copy(alpha = 0.55f)),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
             modifier = Modifier
                 .height(48.dp)
                 .testTag("enter_pip_button")
@@ -602,7 +589,7 @@ fun LocationPermissionBanner(
         shadowElevation = 8.dp,
         modifier = modifier
             .fillMaxWidth()
-            .widthIn(max = 560.dp)
+            .widthIn(max = 580.dp)
             .testTag("location_permission_banner")
     ) {
         Row(
@@ -647,6 +634,7 @@ fun LocationPermissionBanner(
 fun SelectedPointCallout(
     point: AlertPoint,
     distanceMeters: Float,
+    onNavigateToPoint: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -662,114 +650,76 @@ fun SelectedPointCallout(
             .widthIn(max = 460.dp)
             .testTag("selected_point_callout")
     ) {
-        Row(
-            modifier = Modifier.padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            SpeedLimitSignBadge(
-                speedLimitKmh = point.speedLimitKmh,
-                diameterDp = 42
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(point.type.titleRes),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = accentColor,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = point.name,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "${point.roadName} • ${formatDistanceLabel(distanceMeters)}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Color.White.copy(alpha = 0.75f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            IconButton(
-                onClick = onDismiss,
-                modifier = Modifier.testTag("dismiss_selected_point_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = stringResource(R.string.action_close),
-                    tint = Color.White.copy(alpha = 0.8f),
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun RouteSummaryPill(
-    routeState: RouteOverlayState,
-    onClearRoute: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    AnimatedVisibility(
-        visible = routeState.isVisible,
-        enter = fadeIn() + slideInVertically { it / 2 },
-        exit = fadeOut() + slideOutVertically { it / 2 },
-        modifier = modifier
-    ) {
-        Surface(
-            color = CockpitGlass,
-            contentColor = Color.White,
-            shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, NavRouteBlue.copy(alpha = 0.75f)),
-            shadowElevation = 8.dp,
-            modifier = Modifier
-                .widthIn(max = 360.dp)
-                .testTag("route_summary_pill")
+        Column(
+            modifier = Modifier.padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
-                modifier = Modifier.padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.AltRoute,
-                    contentDescription = null,
-                    tint = CyanAccent,
-                    modifier = Modifier.size(20.dp)
+                SpeedLimitSignBadge(
+                    speedLimitKmh = point.speedLimitKmh,
+                    diameterDp = 42
                 )
-                Column(modifier = Modifier.weight(1f, fill = false)) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = stringResource(R.string.route_summary_title),
-                        style = MaterialTheme.typography.labelLarge,
+                        text = stringResource(point.type.titleRes),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = accentColor,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = point.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = Color.White,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = stringResource(
-                            R.string.route_summary_detail,
-                            routeState.totalDistanceKm,
-                            routeState.alertsOnRoute
-                        ),
-                        style = MaterialTheme.typography.labelSmall,
+                        text = "${point.roadName} • ${formatDistanceLabel(distanceMeters)}",
+                        style = MaterialTheme.typography.bodyMedium,
                         color = Color.White.copy(alpha = 0.75f),
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 IconButton(
-                    onClick = onClearRoute,
-                    modifier = Modifier.testTag("clear_route_pill_button")
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("dismiss_selected_point_button")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
-                        contentDescription = stringResource(R.string.action_clear_route),
+                        contentDescription = stringResource(R.string.action_close),
                         tint = Color.White.copy(alpha = 0.8f),
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 }
+            }
+
+            Button(
+                onClick = onNavigateToPoint,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = NavRouteBlue,
+                    contentColor = Color.White
+                ),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("navigate_to_selected_point_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Directions,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = stringResource(R.string.action_navigate_here),
+                    style = MaterialTheme.typography.labelLarge
+                )
             }
         }
     }

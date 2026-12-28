@@ -56,23 +56,53 @@ import com.example.R
 import com.example.model.AlertPoint
 import com.example.model.AlertPreferences
 import com.example.model.AlertType
+import com.example.ui.theme.CyanAccent
 import kotlin.math.roundToInt
+
+private enum class AlertListFilter {
+    ALL,
+    ON_ROUTE,
+    CAMERA,
+    NO_STOPPING,
+    SPEED_ZONE
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AlertPointsBottomSheet(
     points: List<AlertPoint>,
+    corridorAlertIds: Set<String>,
+    initialFilterCorridor: Boolean,
     distanceProvider: (AlertPoint) -> Float,
     onSelectPoint: (AlertPoint) -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
-    var selectedFilter by remember { mutableStateOf<AlertType?>(null) }
+    var selectedFilter by remember(initialFilterCorridor, corridorAlertIds) {
+        mutableStateOf(
+            if (initialFilterCorridor && corridorAlertIds.isNotEmpty()) {
+                AlertListFilter.ON_ROUTE
+            } else {
+                AlertListFilter.ALL
+            }
+        )
+    }
 
-    val sortedFiltered = remember(points, selectedFilter) {
+    val sortedFiltered = remember(points, selectedFilter, corridorAlertIds) {
         points
-            .filter { selectedFilter == null || it.type == selectedFilter }
-            .sortedBy { distanceProvider(it) }
+            .filter { point ->
+                when (selectedFilter) {
+                    AlertListFilter.ALL -> true
+                    AlertListFilter.ON_ROUTE -> point.id in corridorAlertIds
+                    AlertListFilter.CAMERA -> point.type == AlertType.SPEED_CAMERA
+                    AlertListFilter.NO_STOPPING -> point.type == AlertType.NO_STOPPING
+                    AlertListFilter.SPEED_ZONE -> point.type == AlertType.SPEED_ZONE
+                }
+            }
+            .sortedWith(
+                compareByDescending<AlertPoint> { it.id in corridorAlertIds }
+                    .thenBy { distanceProvider(it) }
+            )
     }
 
     ModalBottomSheet(
@@ -102,26 +132,36 @@ fun AlertPointsBottomSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 FilterChip(
-                    selected = selectedFilter == null,
-                    onClick = { selectedFilter = null },
+                    selected = selectedFilter == AlertListFilter.ALL,
+                    onClick = { selectedFilter = AlertListFilter.ALL },
                     label = { Text(stringResource(R.string.filter_all)) },
                     modifier = Modifier.testTag("filter_chip_all")
                 )
+                if (corridorAlertIds.isNotEmpty()) {
+                    FilterChip(
+                        selected = selectedFilter == AlertListFilter.ON_ROUTE,
+                        onClick = { selectedFilter = AlertListFilter.ON_ROUTE },
+                        label = {
+                            Text("${stringResource(R.string.filter_on_route)} (${corridorAlertIds.size})")
+                        },
+                        modifier = Modifier.testTag("filter_chip_on_route")
+                    )
+                }
                 FilterChip(
-                    selected = selectedFilter == AlertType.SPEED_CAMERA,
-                    onClick = { selectedFilter = AlertType.SPEED_CAMERA },
+                    selected = selectedFilter == AlertListFilter.CAMERA,
+                    onClick = { selectedFilter = AlertListFilter.CAMERA },
                     label = { Text(stringResource(R.string.filter_camera)) },
                     modifier = Modifier.testTag("filter_chip_camera")
                 )
                 FilterChip(
-                    selected = selectedFilter == AlertType.NO_STOPPING,
-                    onClick = { selectedFilter = AlertType.NO_STOPPING },
+                    selected = selectedFilter == AlertListFilter.NO_STOPPING,
+                    onClick = { selectedFilter = AlertListFilter.NO_STOPPING },
                     label = { Text(stringResource(R.string.filter_no_stopping)) },
                     modifier = Modifier.testTag("filter_chip_no_stopping")
                 )
                 FilterChip(
-                    selected = selectedFilter == AlertType.SPEED_ZONE,
-                    onClick = { selectedFilter = AlertType.SPEED_ZONE },
+                    selected = selectedFilter == AlertListFilter.SPEED_ZONE,
+                    onClick = { selectedFilter = AlertListFilter.SPEED_ZONE },
                     label = { Text(stringResource(R.string.filter_speed_zone)) },
                     modifier = Modifier.testTag("filter_chip_speed_zone")
                 )
@@ -136,10 +176,15 @@ fun AlertPointsBottomSheet(
                 items(sortedFiltered, key = { it.id }) { point ->
                     val accent = alertTypeColor(point.type)
                     val distance = distanceProvider(point)
+                    val isOnCorridor = point.id in corridorAlertIds
+
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        border = BorderStroke(
+                            width = if (isOnCorridor) 1.5.dp else 1.dp,
+                            color = if (isOnCorridor) CyanAccent else MaterialTheme.colorScheme.outline
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
@@ -170,13 +215,34 @@ fun AlertPointsBottomSheet(
                             }
 
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = point.name,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = point.name,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (isOnCorridor) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(CyanAccent.copy(alpha = 0.2f))
+                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.filter_on_route),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = CyanAccent,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
                                 Text(
                                     text = point.roadName,
                                     style = MaterialTheme.typography.bodyMedium,
@@ -213,7 +279,6 @@ fun AlertPointsBottomSheet(
 @Composable
 fun AlertSettingsBottomSheet(
     preferences: AlertPreferences,
-    useGoogleMaps: Boolean,
     onVoiceChanged: (Boolean) -> Unit,
     onAutoPipChanged: (Boolean) -> Unit,
     onDarkMapChanged: (Boolean) -> Unit,
@@ -272,7 +337,6 @@ fun AlertSettingsBottomSheet(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
-            // Early warning radius multiplier slider
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -309,7 +373,6 @@ fun AlertSettingsBottomSheet(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
-            // Alert category toggles
             Text(
                 text = stringResource(R.string.settings_filter_section),
                 style = MaterialTheme.typography.titleSmall,
@@ -343,7 +406,6 @@ fun AlertSettingsBottomSheet(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
-            // Map engine info card
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant,
@@ -363,21 +425,12 @@ fun AlertSettingsBottomSheet(
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = "${stringResource(R.string.settings_map_source_title)}: " +
-                                stringResource(
-                                    if (useGoogleMaps) R.string.map_engine_google else R.string.map_engine_osm
-                                ),
+                            text = stringResource(R.string.settings_map_source_title),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = stringResource(
-                                if (useGoogleMaps) {
-                                    R.string.settings_map_source_google_hint
-                                } else {
-                                    R.string.settings_map_source_osm_hint
-                                }
-                            ),
+                            text = stringResource(R.string.settings_map_source_osm_hint),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

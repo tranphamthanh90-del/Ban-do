@@ -11,15 +11,65 @@
     <string name="speed_limit_cd">Biển giới hạn tốc độ %1$d km/h</string>
     <string name="alert_ahead_format">Phía trước %1$dm: %2$s</string>
     <string name="overspeed_warning">VƯỢT QUÁ TỐC ĐỘ! Giới hạn %1$d km/h</string>
-    <string name="gps_waiting">Đang chờ tín hiệu GPS…</string>
+    <string name="gps_waiting">Chờ GPS…</string>
     <string name="gps_live">GPS trực tiếp</string>
     <string name="sim_mode_badge">MÔ PHỎNG AN TOÀN</string>
     <string name="sim_mode_short">Mô phỏng</string>
-    <string name="map_engine_google">Google Maps</string>
     <string name="map_engine_osm">OpenStreetMap</string>
 
+    <!-- Search & Pin -->
+    <string name="search_placeholder">Tìm địa chỉ, địa điểm tại Việt Nam…</string>
+    <string name="search_clear_cd">Xóa từ khóa tìm kiếm</string>
+    <string name="search_searching">Đang tìm kiếm địa điểm…</string>
+    <string name="search_no_results">Không tìm thấy địa chỉ phù hợp</string>
+    <string name="search_error">Không thể kết nối dịch vụ tìm kiếm. Vui lòng thử lại.</string>
+    <string name="search_long_press_hint">Mẹo: Chạm giữ trực tiếp lên bản đồ để ghim điểm đến</string>
+    <string name="pinned_destination_default">Điểm đã ghim trên bản đồ</string>
+    <string name="toast_pinned_destination">Đã ghim điểm đến — đang tính lộ trình…</string>
+    <string name="toast_route_error">Không thể tính lộ trình OSRM. Kiểm tra kết nối mạng và thử lại.</string>
+
+    <!-- Vehicle profile -->
+    <string name="vehicle_motorbike">Xe máy</string>
+    <string name="vehicle_car">Ô tô</string>
+
+    <!-- Navigation & Turn-by-turn -->
+    <string name="nav_calculating_route">Đang tính lộ trình OSRM…</string>
+    <string name="nav_start">Bắt đầu dẫn đường</string>
+    <string name="nav_simulate_route">Mô phỏng tuyến này</string>
+    <string name="nav_stop_simulate">Dừng mô phỏng</string>
+    <string name="nav_end_clear">Kết thúc / Xóa lộ trình</string>
+    <string name="nav_arrived">Bạn đã đến điểm đến</string>
+    <string name="nav_arrived_tts">Bạn đã đến điểm đến %1$s</string>
+    <string name="nav_then_prefix">Sau đó</string>
+    <string name="nav_remaining_format">%1$s • %2$s</string>
+    <string name="nav_eta_minutes">%1$d phút</string>
+    <string name="nav_eta_hours_minutes">%1$d giờ %2$d phút</string>
+    <string name="nav_distance_m">%1$d m</string>
+    <string name="nav_distance_km">%1$.1f km</string>
+    <string name="nav_corridor_alerts_badge">%1$d cảnh báo dọc tuyến</string>
+    <string name="nav_no_corridor_alerts">Không có điểm cảnh báo dọc tuyến</string>
+    <string name="nav_active_badge">ĐANG DẪN ĐƯỜNG</string>
+
+    <!-- Maneuver instructions -->
+    <string name="maneuver_depart">Xuất phát theo %1$s</string>
+    <string name="maneuver_depart_generic">Xuất phát đi thẳng</string>
+    <string name="maneuver_arrive">Đến điểm đến</string>
+    <string name="maneuver_turn_left">Rẽ trái</string>
+    <string name="maneuver_turn_right">Rẽ phải</string>
+    <string name="maneuver_slight_left">Chếch sang trái</string>
+    <string name="maneuver_slight_right">Chếch sang phải</string>
+    <string name="maneuver_sharp_left">Rẽ ngoặt sang trái</string>
+    <string name="maneuver_sharp_right">Rẽ ngoặt sang phải</string>
+    <string name="maneuver_uturn">Quay đầu xe</string>
+    <string name="maneuver_straight">Đi thẳng</string>
+    <string name="maneuver_roundabout">Vào vòng xoay, ra lối thứ %1$d</string>
+    <string name="maneuver_roundabout_generic">Đi vào vòng xoay</string>
+    <string name="maneuver_merge">Nhập làn</string>
+    <string name="maneuver_onto_road">%1$s vào %2$s</string>
+    <string name="tts_nav_step">Trong %1$s nữa, %2$s</string>
+
     <!-- Actions & Buttons -->
-    <string name="action_demo_route">Chỉ đường mẫu</string>
+    <string name="action_demo_route">Tuyến mẫu</string>
     <string name="action_clear_route">Xóa tuyến</string>
     <string name="action_enter_pip">Bong bóng PiP</string>
     <string name="action_recenter">Về vị trí hiện tại</string>
@@ -31,11 +81,12 @@
     <string name="action_stop_sim">Dừng mô phỏng</string>
     <string name="action_grant_location">Cấp quyền GPS</string>
     <string name="action_close">Đóng</string>
+    <string name="action_navigate_here">Chỉ đường đến đây</string>
 
     <!-- Permission & Toasts -->
-    <string name="permission_location_rationale">Cần quyền GPS để đo tốc độ thực tế và phát cảnh báo sớm khi đến gần điểm kiểm soát.</string>
-    <string name="toast_route_drawn">Đã vẽ tuyến chỉ đường mẫu: Cộng Hòa → Sân bay Tân Sơn Nhất</string>
-    <string name="toast_route_cleared">Đã xóa tuyến chỉ đường</string>
+    <string name="permission_location_rationale">Cần quyền GPS để đo tốc độ, định vị xuất phát và phát cảnh báo sớm.</string>
+    <string name="toast_route_drawn">Đã vẽ tuyến đường tới %1$s</string>
+    <string name="toast_route_cleared">Đã kết thúc và xóa lộ trình</string>
     <string name="toast_pip_unsupported">Cần Android 8.0 trở lên để dùng chế độ PiP</string>
     <string name="toast_location_denied">Cần quyền GPS để đo tốc độ và cảnh báo</string>
 
@@ -46,6 +97,7 @@
     <!-- Sheets & Filters -->
     <string name="sheet_alerts_title">Điểm cảnh báo giao thông</string>
     <string name="filter_all">Tất cả</string>
+    <string name="filter_on_route">Dọc tuyến</string>
     <string name="filter_camera">Camera</string>
     <string name="filter_no_stopping">Cấm dừng</string>
     <string name="filter_speed_zone">Tốc độ</string>
@@ -54,9 +106,9 @@
     <string name="point_distance_m_format">Cách %1$d m</string>
 
     <!-- Settings -->
-    <string name="settings_title">Cài đặt cảnh báo</string>
-    <string name="settings_voice_title">Cảnh báo giọng nói tiếng Việt</string>
-    <string name="settings_voice_desc">Tự động đọc cảnh báo khoảng cách và vượt tốc độ</string>
+    <string name="settings_title">Cài đặt cảnh báo &amp; dẫn đường</string>
+    <string name="settings_voice_title">Giọng nói tiếng Việt (TTS)</string>
+    <string name="settings_voice_desc">Đọc hướng dẫn ngã rẽ, khoảng cách và cảnh báo tốc độ</string>
     <string name="settings_auto_pip_title">Tự động thu nhỏ PiP</string>
     <string name="settings_auto_pip_desc">Chuyển sang bong bóng PiP khi nhấn Home</string>
     <string name="settings_dark_map_title">Bản đồ chế độ ban đêm</string>
@@ -64,11 +116,6 @@
     <string name="settings_radius_title">Cảnh báo sớm hơn</string>
     <string name="settings_radius_format">Hệ số bán kính: %1$d%%</string>
     <string name="settings_filter_section">Loại điểm cảnh báo hiển thị</string>
-    <string name="settings_map_source_title">Nguồn bản đồ hiện tại</string>
-    <string name="settings_map_source_osm_hint">Đang dùng OpenStreetMap trực tiếp. Thêm GOOGLE_MAPS_API_KEY trong bảng Secrets của AI Studio để bật Google Maps và lớp giao thông trực tiếp.</string>
-    <string name="settings_map_source_google_hint">Đang kết nối Google Maps SDK cùng lớp tình trạng giao thông trực tiếp.</string>
-
-    <!-- Route summary -->
-    <string name="route_summary_title">Tuyến mẫu: Cộng Hòa → Tân Sơn Nhất</string>
-    <string name="route_summary_detail">%1$.1f km • %2$d điểm cảnh báo trên tuyến</string>
+    <string name="settings_map_source_title">Bản đồ &amp; Dẫn đường miễn phí</string>
+    <string name="settings_map_source_osm_hint">Hoạt động hoàn toàn miễn phí với OpenStreetMap, Photon/Nominatim và OSRM Routing — không cần Google API Key.</string>
 </resources>

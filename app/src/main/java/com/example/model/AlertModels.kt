@@ -21,9 +21,72 @@ enum class AlertType(
     )
 }
 
+enum class VehicleProfile(@StringRes val labelRes: Int) {
+    MOTORBIKE(R.string.vehicle_motorbike),
+    CAR(R.string.vehicle_car)
+}
+
+enum class ManeuverKind {
+    DEPART,
+    ARRIVE,
+    TURN_LEFT,
+    TURN_RIGHT,
+    SLIGHT_LEFT,
+    SLIGHT_RIGHT,
+    SHARP_LEFT,
+    SHARP_RIGHT,
+    UTURN,
+    STRAIGHT,
+    ROUNDABOUT,
+    MERGE
+}
+
+enum class NavigationPhase {
+    IDLE,
+    ROUTE_PREVIEW,
+    NAVIGATING,
+    ARRIVED
+}
+
 data class GeoCoordinate(
     val lat: Double,
     val lng: Double
+)
+
+data class PlaceSuggestion(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val coordinate: GeoCoordinate
+)
+
+data class NavigationStep(
+    val index: Int,
+    val kind: ManeuverKind,
+    val roadName: String,
+    val exitNumber: Int? = null,
+    val distanceMeters: Double,
+    val durationSeconds: Double,
+    val maneuverLocation: GeoCoordinate
+)
+
+data class NavigationRoute(
+    val destinationName: String,
+    val destination: GeoCoordinate,
+    val vehicleProfile: VehicleProfile,
+    val polylinePoints: List<GeoCoordinate>,
+    val steps: List<NavigationStep>,
+    val totalDistanceMeters: Double,
+    val totalDurationSeconds: Double,
+    val corridorAlertIds: Set<String> = emptySet()
+)
+
+data class ActiveTurnInstruction(
+    val currentStep: NavigationStep,
+    val nextStep: NavigationStep?,
+    val distanceToManeuverMeters: Int,
+    val remainingDistanceMeters: Double,
+    val remainingDurationSeconds: Double
 )
 
 data class AlertPoint(
@@ -43,7 +106,8 @@ data class AlertPoint(
 data class ActiveAlert(
     val point: AlertPoint,
     val distanceMeters: Int,
-    val effectiveRadiusMeters: Float
+    val effectiveRadiusMeters: Float,
+    val isOnRouteCorridor: Boolean = false
 ) {
     val proximityFraction: Float
         get() = (1f - (distanceMeters / effectiveRadiusMeters)).coerceIn(0f, 1f)
@@ -55,13 +119,6 @@ data class DrivingTelemetry(
     val bearing: Float = 45f,
     val hasGpsFix: Boolean = false,
     val isSimulated: Boolean = false
-)
-
-data class RouteOverlayState(
-    val waypoints: List<GeoCoordinate> = emptyList(),
-    val totalDistanceKm: Double = 0.0,
-    val alertsOnRoute: Int = 0,
-    val isVisible: Boolean = false
 )
 
 data class AlertPreferences(
@@ -79,8 +136,14 @@ data class CameraFocusTarget(
     val requestId: Long = System.nanoTime()
 )
 
+data class CameraBoundsTarget(
+    val points: List<GeoCoordinate>,
+    val requestId: Long = System.nanoTime()
+)
+
 data class VoiceAnnouncement(
     val key: String,
     val message: String,
+    val priority: Int = 1,
     val timestampMs: Long = System.currentTimeMillis()
 )

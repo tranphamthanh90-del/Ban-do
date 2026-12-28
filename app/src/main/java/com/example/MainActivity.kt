@@ -93,9 +93,9 @@ class MainActivity : ComponentActivity() {
             }
 
             // Show transient Vietnamese toast notifications
-            LaunchedEffect(uiState.pendingToastRes) {
-                val resId = uiState.pendingToastRes ?: return@LaunchedEffect
-                Toast.makeText(this@MainActivity, getString(resId), Toast.LENGTH_SHORT).show()
+            LaunchedEffect(uiState.pendingToastMessage) {
+                val message = uiState.pendingToastMessage ?: return@LaunchedEffect
+                Toast.makeText(this@MainActivity, message, Toast.LENGTH_SHORT).show()
                 viewModel.consumeToast()
             }
 
