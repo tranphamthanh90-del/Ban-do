@@ -1,7 +1,8 @@
 <resources>
     <string name="app_name">Map Cảnh Báo</string>
-    <string name="app_version_tag">v2.0</string>
+    <string name="app_version_tag">Ver 2.1</string>
     <string name="author_credit">Tác giả: Trần Phạm Thành</string>
+    <string name="version_author_footer">Phiên bản Ver 2.1 • Tác giả: Trần Phạm Thành</string>
     <string name="author_copyright">© Trần Phạm Thành</string>
 
     <!-- 5 Alert Filter Groups -->
@@ -40,6 +41,23 @@
     <string name="alert_type_tunnel_overpass">Hầm chui / Cầu vượt</string>
     <string name="alert_type_congestion_flood">Điểm hay ùn tắc / ngập nước</string>
 
+    <!-- Vehicle Modes & Thông tư 38/2024/TT-BGTVT -->
+    <string name="vehicle_motorbike">Xe máy</string>
+    <string name="vehicle_car">Ô tô</string>
+    <string name="applicable_all">Tất cả xe</string>
+    <string name="applicable_car">Chỉ Ô tô</string>
+    <string name="applicable_moto">Chỉ Xe máy</string>
+    <string name="tts_switched_motorbike">Đã chuyển sang chế độ xe máy</string>
+    <string name="tts_switched_car">Đã chuyển sang chế độ ô tô</string>
+    <string name="road_env_section">Tốc độ mặc định (Thông tư 38/2024/TT-BGTVT)</string>
+    <string name="road_env_urban_two_way">Nội đô 2 chiều (50/50)</string>
+    <string name="road_env_urban_dual">Nội đô đường đôi (60/60)</string>
+    <string name="road_env_rural_two_way">Ngoài đô thị 2 chiều (Ô tô 80 / Xe máy 60)</string>
+    <string name="road_env_rural_dual">Ngoài đô thị đường đôi (Ô tô 90 / Xe máy 70)</string>
+    <string name="overspeed_tolerance_section">Ngưỡng dung sai báo vượt tốc độ</string>
+    <string name="overspeed_tolerance_chip">+%1$d km/h</string>
+    <string name="vehicle_mode_cd">Chế độ phương tiện: %1$s. Chạm để đổi nhanh.</string>
+
     <!-- HUD & Status -->
     <string name="speed_unit_kmh">km/h</string>
     <string name="speed_limit_cd">Biển giới hạn tốc độ %1$d km/h</string>
@@ -62,9 +80,7 @@
     <string name="toast_pinned_destination">Đã ghim điểm đến — đang tính lộ trình…</string>
     <string name="toast_route_error">Không thể tính lộ trình OSRM. Kiểm tra kết nối mạng và thử lại.</string>
 
-    <!-- Vehicle profile & Multi-route -->
-    <string name="vehicle_motorbike">Xe máy</string>
-    <string name="vehicle_car">Ô tô</string>
+    <!-- Multi-route -->
     <string name="route_fastest_label">Nhanh nhất</string>
     <string name="route_alt_label">Tuyến %1$d</string>
     <string name="route_delta_plus">+%1$d phút</string>
@@ -117,6 +133,7 @@
     <string name="action_settings">Cài đặt</string>
     <string name="action_report_point">+ Báo điểm</string>
     <string name="action_overpass_scan">Quét OSM</string>
+    <string name="action_overpass_scan_now">Quét OSM quanh đây ngay</string>
     <string name="action_start_sim">Chạy mô phỏng an toàn</string>
     <string name="action_stop_sim">Dừng mô phỏng</string>
     <string name="action_grant_location">Cấp quyền GPS</string>
@@ -132,6 +149,7 @@
     <string name="report_name_placeholder">VD: Camera ngã tư gần nhà…</string>
     <string name="report_select_type">Chọn loại biển báo QCVN 41</string>
     <string name="report_select_speed">Mốc tốc độ giới hạn (km/h)</string>
+    <string name="report_select_vehicles">Áp dụng cho phương tiện</string>
     <string name="report_saved_toast">Đã lưu điểm cảnh báo cá nhân mới</string>
     <string name="report_deleted_toast">Đã xóa điểm cảnh báo cá nhân</string>
     <string name="overpass_scanning_toast">Đang quét đèn đỏ &amp; camera từ OpenStreetMap…</string>
@@ -165,27 +183,63 @@
     <string name="point_distance_km_format">Cách %1$.1f km</string>
     <string name="point_distance_m_format">Cách %1$d m</string>
 
-    <!-- Settings, Sign Legend & About -->
-    <string name="settings_title">Cài đặt cảnh báo &amp; dẫn đường</string>
+    <!-- Categorized Settings (4 Categories) -->
+    <string name="settings_title">Cài đặt &amp; Danh mục</string>
+    <string name="settings_tab_alerts">Cảnh báo</string>
+    <string name="settings_tab_map">Bản đồ</string>
+    <string name="settings_tab_data">Dữ liệu</string>
+    <string name="settings_tab_about">Giới thiệu</string>
+
+    <!-- Category 1: Alert Settings -->
+    <string name="settings_vehicle_section">Phương tiện đang điều khiển</string>
     <string name="settings_voice_title">Giọng nói tiếng Việt (TTS)</string>
     <string name="settings_voice_desc">Đọc hướng dẫn ngã rẽ, khoảng cách và cảnh báo chi tiết</string>
     <string name="settings_beep_title">Âm thanh bíp cảnh báo nguy hiểm</string>
     <string name="settings_beep_desc">Phát bíp rõ khi vượt tốc độ hoặc gần Camera phạt nguội</string>
-    <string name="settings_overpass_title">Quét đèn đỏ &amp; Camera OSM quanh đây</string>
-    <string name="settings_overpass_desc">Tự động tải đèn tín hiệu &amp; camera từ Overpass API (có cache)</string>
     <string name="settings_auto_pip_title">Tự động thu nhỏ PiP</string>
     <string name="settings_auto_pip_desc">Chuyển sang bong bóng PiP khi nhấn Home</string>
-    <string name="settings_dark_map_title">Bản đồ chế độ ban đêm</string>
-    <string name="settings_dark_map_desc">Giảm chói mắt khi lái xe buổi tối</string>
     <string name="settings_radius_title">Hệ số bán kính cảnh báo</string>
     <string name="settings_radius_format">%1$d%% (linh hoạt theo tốc độ)</string>
     <string name="settings_filter_section">Bật/tắt từng nhóm cảnh báo</string>
+
+    <!-- Category 2: Map Settings -->
+    <string name="map_settings_style_section">Giao diện bản đồ</string>
+    <string name="map_style_light">Sáng (Ban ngày)</string>
+    <string name="map_style_dark">Tối (Ban đêm)</string>
+    <string name="map_style_auto">Tự động (18h–6h)</string>
+    <string name="map_settings_view_section">Góc nhìn mặc định</string>
+    <string name="map_view_3d">3D Dẫn đường</string>
+    <string name="map_view_2d">2D Phẳng</string>
+    <string name="map_settings_orientation_section">Chế độ hướng bản đồ mặc định</string>
+    <string name="map_orientation_heading_up">Xoay theo mũi xe</string>
+    <string name="map_orientation_north_up">Cố định hướng Bắc</string>
+    <string name="map_settings_sign_size_section">Kích thước biển báo trên bản đồ</string>
+    <string name="sign_size_small">Nhỏ</string>
+    <string name="sign_size_medium">Vừa</string>
+    <string name="sign_size_large">Lớn</string>
+    <string name="map_settings_auto_zoom_title">Tự động thu phóng theo tốc độ</string>
+    <string name="map_settings_auto_zoom_desc">Chạy nhanh tự zoom rộng quan sát sớm, chạy chậm zoom gần rõ ngã rẽ</string>
+    <string name="map_settings_declutter_title">Tự động ẩn bớt biển phụ khi thu nhỏ</string>
+    <string name="map_settings_declutter_desc">Giữ bản đồ thoáng, ưu tiên hiện Camera khi nhìn toàn tuyến</string>
+    <string name="map_settings_beam_title">Hiển thị chùm tia hướng la bàn</string>
+    <string name="map_settings_beam_desc">Vẽ hình quạt màu xanh xoay theo hướng điện thoại / mũi xe</string>
+    <string name="map_settings_3d_layer_title">Lớp bản đồ chi tiết 3D (Địa hình &amp; đường)</string>
+    <string name="map_settings_3d_layer_desc">Tăng cường độ nổi khối đường phố &amp; tuyến dẫn đường</string>
+    <string name="map_settings_keep_screen_title">Giữ sáng màn hình khi lái xe</string>
+    <string name="map_settings_keep_screen_desc">Chống tự tắt màn hình trong lúc mở bản đồ dẫn đường</string>
+
+    <!-- Category 3: Data & Personal Points -->
+    <string name="settings_overpass_title">Quét đèn đỏ &amp; Camera OSM quanh đây</string>
+    <string name="settings_overpass_desc">Tự động tải đèn tín hiệu &amp; camera từ Overpass API (có cache)</string>
     <string name="settings_personal_backup_section">Sao lưu điểm cảnh báo cá nhân (%1$d điểm)</string>
     <string name="settings_sign_legend_button">Danh sách biển báo QCVN 41</string>
     <string name="sign_legend_title">Danh sách biển báo QCVN 41</string>
+
+    <!-- Category 4: About & Ver 2.1 -->
     <string name="about_button_cd">Giới thiệu ứng dụng</string>
-    <string name="about_dialog_title">Giới thiệu Map Cảnh Báo</string>
-    <string name="about_dialog_body">Ứng dụng bản đồ dẫn đường &amp; cảnh báo giao thông Việt Nam hoàn toàn miễn phí trên nền OpenStreetMap.\n\n• Tìm đường 2–3 tuyến thay thế OSRM &amp; dẫn đường giọng nói tiếng Việt kèm hướng Bắc/Nam.\n• Hệ thống 24 biển báo QCVN 41: Camera phạt nguội, Đèn đỏ, Giới hạn tốc độ 30–120 km/h, Biển cấm &amp; Nguy hiểm.\n• Quét đèn đỏ/camera OSM qua Overpass, tự báo điểm cá nhân &amp; sao lưu JSON.\n• La bàn chuẩn Google Maps xoay 360° &amp; chế độ bong bóng PiP tiện lợi.</string>
+    <string name="about_dialog_title">Map Cảnh Báo Ver 2.1</string>
+    <string name="about_whats_new_title">Điểm mới ở Ver 2.1</string>
+    <string name="about_dialog_body">Ứng dụng bản đồ dẫn đường &amp; cảnh báo giao thông Việt Nam hoàn toàn miễn phí trên nền OpenStreetMap.\n\nĐiểm mới ở Ver 2.1:\n• Chế độ Xe máy / Ô tô áp dụng chuẩn tốc độ Thông tư 38/2024/TT-BGTVT &amp; ngưỡng dung sai +0/+3/+5 km/h.\n• Cài đặt bản đồ nâng cao: Sáng/Tối/Tự động theo giờ, góc nhìn 3D/2D, tự động thu phóng theo tốc độ, cỡ biển báo, giữ sáng màn hình.\n• Tìm 2–3 tuyến đường thay thế OSRM &amp; dẫn đường giọng nói tiếng Việt kèm hướng Bắc/Nam.\n• Đầy đủ 24 biển báo QCVN 41, camera phạt nguội, quét OSM Overpass, tự báo điểm cá nhân &amp; sao lưu JSON.\n• La bàn xoay 360° &amp; chế độ bong bóng PiP tiện lợi.</string>
     <string name="splash_subtitle">Dẫn đường &amp; Cảnh báo giao thông QCVN 41</string>
 
     <!-- Compass & 8 Cardinal Directions -->

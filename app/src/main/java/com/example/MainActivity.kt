@@ -132,6 +132,15 @@ class MainActivity : ComponentActivity() {
                 updateAutoPipParams(uiState.preferences.autoPipEnabled)
             }
 
+            // Screen Wake Lock: keep screen awake while driving when enabled
+            LaunchedEffect(uiState.preferences.keepScreenOn) {
+                if (uiState.preferences.keepScreenOn) {
+                    window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            }
+
             // Speak Vietnamese voice announcements + danger beep with cooldown
             LaunchedEffect(uiState.pendingVoiceAnnouncement) {
                 val announcement = uiState.pendingVoiceAnnouncement ?: return@LaunchedEffect
@@ -155,7 +164,7 @@ class MainActivity : ComponentActivity() {
                 viewModel.consumeToast()
             }
 
-            MapCanhBaoTheme(darkTheme = uiState.preferences.darkMapEnabled) {
+            MapCanhBaoTheme(darkTheme = uiState.isDarkMapEffective) {
                 TrafficAlertScreen(
                     uiState = uiState,
                     isInPipMode = isInPipMode,

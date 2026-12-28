@@ -15,6 +15,75 @@ enum class AlertFilterGroup(@StringRes val labelRes: Int) {
 }
 
 /**
+ * Which vehicle(s) an alert point applies to.
+ */
+enum class ApplicableVehicles(
+    val serializedKey: String,
+    @StringRes val labelRes: Int
+) {
+    ALL("all", R.string.applicable_all),
+    CAR("car", R.string.applicable_car),
+    MOTO("moto", R.string.applicable_moto);
+
+    companion object {
+        fun fromKey(key: String?): ApplicableVehicles = when (key?.lowercase()) {
+            "car" -> CAR
+            "moto" -> MOTO
+            else -> ALL
+        }
+    }
+}
+
+/**
+ * Default Vietnamese road speed baseline per Thông tư 38/2024/TT-BGTVT
+ * when the vehicle is outside a specific speed-sign zone.
+ */
+enum class RoadEnvironment(
+    @StringRes val labelRes: Int,
+    val defaultCarKmh: Int,
+    val defaultMotoKmh: Int
+) {
+    URBAN_TWO_WAY(R.string.road_env_urban_two_way, defaultCarKmh = 50, defaultMotoKmh = 50),
+    URBAN_DUAL(R.string.road_env_urban_dual, defaultCarKmh = 60, defaultMotoKmh = 60),
+    RURAL_TWO_WAY(R.string.road_env_rural_two_way, defaultCarKmh = 80, defaultMotoKmh = 60),
+    RURAL_DUAL(R.string.road_env_rural_dual, defaultCarKmh = 90, defaultMotoKmh = 70);
+
+    fun defaultSpeedFor(profile: VehicleProfile): Int = when (profile) {
+        VehicleProfile.CAR -> defaultCarKmh
+        VehicleProfile.MOTORBIKE -> defaultMotoKmh
+    }
+}
+
+/**
+ * Map visual style preference (Light / Dark / Auto by time 18:00–06:00).
+ */
+enum class MapThemeStyle(@StringRes val labelRes: Int) {
+    LIGHT(R.string.map_style_light),
+    DARK(R.string.map_style_dark),
+    AUTO_BY_TIME(R.string.map_style_auto)
+}
+
+/**
+ * Driving camera perspective preference.
+ */
+enum class MapCameraView(@StringRes val labelRes: Int) {
+    VIEW_3D(R.string.map_view_3d),
+    VIEW_2D(R.string.map_view_2d)
+}
+
+/**
+ * Map QCVN 41 sign marker scale preference.
+ */
+enum class SignMarkerSize(
+    @StringRes val labelRes: Int,
+    val scaleFactor: Float
+) {
+    SMALL(R.string.sign_size_small, 0.82f),
+    MEDIUM(R.string.sign_size_medium, 1.0f),
+    LARGE(R.string.sign_size_large, 1.28f)
+}
+
+/**
  * Comprehensive QCVN 41 Vietnamese road sign & traffic alert taxonomy.
  */
 enum class AlertType(
@@ -293,11 +362,25 @@ data class AlertPoint(
     val lng: Double,
     val type: AlertType,
     val speedLimitKmh: Int = 60,
+    val speedLimitCar: Int = speedLimitKmh,
+    val speedLimitMoto: Int = speedLimitKmh.coerceAtMost(60),
+    val applicableVehicles: ApplicableVehicles = ApplicableVehicles.ALL,
     val alertRadiusMeters: Float = 300f,
     val source: AlertSource = AlertSource.DEFAULT
 ) {
     val coordinate: GeoCoordinate
         get() = GeoCoordinate(lat, lng)
+
+    fun speedLimitFor(profile: VehicleProfile): Int = when (profile) {
+        VehicleProfile.CAR -> speedLimitCar
+        VehicleProfile.MOTORBIKE -> speedLimitMoto
+    }
+
+    fun appliesTo(profile: VehicleProfile): Boolean = when (applicableVehicles) {
+        ApplicableVehicles.ALL -> true
+        ApplicableVehicles.CAR -> profile == VehicleProfile.CAR
+        ApplicableVehicles.MOTO -> profile == VehicleProfile.MOTORBIKE
+    }
 }
 
 data class ActiveAlert(
@@ -319,14 +402,33 @@ data class DrivingTelemetry(
 )
 
 data class AlertPreferences(
+    // Alert & Vehicle Settings
+    val vehicleProfile: VehicleProfile = VehicleProfile.MOTORBIKE,
+    val defaultRoadEnvironment: RoadEnvironment = RoadEnvironment.URBAN_TWO_WAY,
+    val overspeedToleranceKmh: Int = 0,
     val voiceAlertsEnabled: Boolean = true,
     val beepAlertsEnabled: Boolean = true,
     val autoPipEnabled: Boolean = true,
-    val darkMapEnabled: Boolean = true,
     val overpassScanEnabled: Boolean = false,
     val radiusMultiplier: Float = 1.0f,
-    val enabledGroups: Set<AlertFilterGroup> = AlertFilterGroup.entries.toSet()
-)
+    val enabledGroups: Set<AlertFilterGroup> = AlertFilterGroup.entries.toSet(),
+    // Map Settings (Ver 2.1)
+    val mapThemeStyle: MapThemeStyle = MapThemeStyle.DARK,
+    val mapCameraView: MapCameraView = MapCameraView.VIEW_3D,
+    val defaultOrientationMode: MapOrientationMode = MapOrientationMode.HEADING_UP,
+    val autoZoomBySpeed: Boolean = true,
+    val signMarkerSize: SignMarkerSize = SignMarkerSize.MEDIUM,
+    val autoDeclutterLowZoom: Boolean = true,
+    val showCompassBeam: Boolean = true,
+    val show3dBuildingsLayer: Boolean = false,
+    val keepScreenOn: Boolean = true
+) {
+    fun isDarkMapActive(hourOfDay: Int): Boolean = when (mapThemeStyle) {
+        MapThemeStyle.DARK -> true
+        MapThemeStyle.LIGHT -> false
+        MapThemeStyle.AUTO_BY_TIME -> hourOfDay >= 18 || hourOfDay < 6
+    }
+}
 
 data class CameraFocusTarget(
     val coordinate: GeoCoordinate,

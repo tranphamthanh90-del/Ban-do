@@ -85,12 +85,13 @@ object QcvnSignRenderer {
         context: Context,
         type: AlertType,
         speedLimitKmh: Int,
-        highlighted: Boolean
+        highlighted: Boolean,
+        sizeScale: Float = 1.0f
     ): Drawable {
         val density = context.resources.displayMetrics.density
-        val scale = if (highlighted) 1.18f else 1.0f
-        val width = (42 * density * scale).toInt()
-        val height = (50 * density * scale).toInt()
+        val scale = (if (highlighted) 1.15f else 1.0f) * sizeScale.coerceIn(0.75f, 1.4f)
+        val width = (42 * density * scale).toInt().coerceAtLeast(32)
+        val height = (50 * density * scale).toInt().coerceAtLeast(38)
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
 

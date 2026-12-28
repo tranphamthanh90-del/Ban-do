@@ -15,6 +15,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -35,6 +37,7 @@ import androidx.compose.material.icons.rounded.AltRoute
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Directions
+import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.GpsFixed
 import androidx.compose.material.icons.rounded.GpsNotFixed
 import androidx.compose.material.icons.rounded.MyLocation
@@ -43,6 +46,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.TwoWheeler
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -56,6 +60,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -77,7 +82,9 @@ import com.example.model.ActiveAlert
 import com.example.model.AlertFilterGroup
 import com.example.model.AlertPoint
 import com.example.model.AlertSource
+import com.example.model.ApplicableVehicles
 import com.example.model.DrivingTelemetry
+import com.example.model.VehicleProfile
 import com.example.ui.theme.AlertCameraRed
 import com.example.ui.theme.AlertNoStopAmber
 import com.example.ui.theme.CockpitBorder
@@ -93,7 +100,9 @@ import com.example.ui.theme.TrafficSignWhite
 @Composable
 fun TopStatusBar(
     telemetry: DrivingTelemetry,
+    vehicleProfile: VehicleProfile,
     showSimButton: Boolean,
+    onToggleVehicleProfile: () -> Unit,
     onToggleSimulation: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -104,66 +113,65 @@ fun TopStatusBar(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Surface(
-            color = if (telemetry.isSimulated) AlertNoStopAmber else CockpitGlass,
-            contentColor = if (telemetry.isSimulated) CockpitObsidian else Color.White,
-            shape = RoundedCornerShape(24.dp),
-            border = BorderStroke(
-                width = 1.dp,
-                color = if (telemetry.isSimulated) Color.White.copy(alpha = 0.6f) else CockpitBorder
-            ),
-            shadowElevation = 6.dp,
-            modifier = Modifier.testTag("telemetry_status_pill")
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Surface(
+                color = if (telemetry.isSimulated) AlertNoStopAmber else CockpitGlass,
+                contentColor = if (telemetry.isSimulated) CockpitObsidian else Color.White,
+                shape = RoundedCornerShape(24.dp),
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (telemetry.isSimulated) Color.White.copy(alpha = 0.6f) else CockpitBorder
+                ),
+                shadowElevation = 6.dp,
+                modifier = Modifier.testTag("telemetry_status_pill")
             ) {
-                if (telemetry.isSimulated) {
-                    Icon(
-                        imageVector = Icons.Rounded.WarningAmber,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = stringResource(R.string.sim_mode_badge),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
-                } else {
-                    val dotColor = if (telemetry.hasGpsFix) SpeedSafeEmerald else CyanAccent
-                    Box(
-                        modifier = Modifier
-                            .size(9.dp)
-                            .clip(CircleShape)
-                            .background(dotColor)
-                    )
-                    Text(
-                        text = if (telemetry.hasGpsFix) {
-                            stringResource(R.string.gps_live)
-                        } else {
-                            stringResource(R.string.gps_waiting)
-                        },
-                        style = MaterialTheme.typography.labelLarge,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color.White.copy(alpha = 0.12f))
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (telemetry.isSimulated) {
+                        Icon(
+                            imageVector = Icons.Rounded.WarningAmber,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
                         Text(
-                            text = stringResource(R.string.map_engine_osm),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = CyanAccent
+                            text = stringResource(R.string.sim_mode_badge),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    } else {
+                        val dotColor = if (telemetry.hasGpsFix) SpeedSafeEmerald else CyanAccent
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(dotColor)
+                        )
+                        Text(
+                            text = if (telemetry.hasGpsFix) {
+                                stringResource(R.string.gps_live)
+                            } else {
+                                stringResource(R.string.gps_waiting)
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
             }
+
+            // Quick 1-tap Vehicle Mode Switcher chip (Xe máy / Ô tô) directly on the map toolbar
+            QuickVehicleModeChip(
+                vehicleProfile = vehicleProfile,
+                onClick = onToggleVehicleProfile
+            )
         }
 
         if (showSimButton) {
@@ -178,7 +186,7 @@ fun TopStatusBar(
                     1.dp,
                     if (telemetry.isSimulated) Color.White.copy(alpha = 0.4f) else CockpitBorder
                 ),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                 modifier = Modifier
                     .height(48.dp)
                     .testTag("safety_sim_button")
@@ -188,7 +196,7 @@ fun TopStatusBar(
                     contentDescription = null,
                     modifier = Modifier.size(18.dp)
                 )
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(5.dp))
                 Text(
                     text = if (telemetry.isSimulated) {
                         stringResource(R.string.action_stop_sim)
@@ -203,8 +211,59 @@ fun TopStatusBar(
 }
 
 @Composable
+fun QuickVehicleModeChip(
+    vehicleProfile: VehicleProfile,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val label = stringResource(vehicleProfile.labelRes)
+    val cd = stringResource(R.string.vehicle_mode_cd, label)
+    val icon = if (vehicleProfile == VehicleProfile.MOTORBIKE) {
+        Icons.Rounded.TwoWheeler
+    } else {
+        Icons.Rounded.DirectionsCar
+    }
+    val accent = if (vehicleProfile == VehicleProfile.MOTORBIKE) SpeedSafeEmerald else CyanAccent
+
+    Surface(
+        color = CockpitGlass,
+        contentColor = accent,
+        shape = RoundedCornerShape(24.dp),
+        border = BorderStroke(1.2.dp, accent.copy(alpha = 0.7f)),
+        shadowElevation = 6.dp,
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .clickable(onClick = onClick)
+            .semantics { contentDescription = cd }
+            .testTag("quick_vehicle_toggle_chip")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
 fun TopAlertBanner(
     activeAlert: ActiveAlert?,
+    vehicleProfile: VehicleProfile,
     isOverspeeding: Boolean,
     speedLimitKmh: Int,
     isInPipMode: Boolean,
@@ -279,7 +338,7 @@ fun TopAlertBanner(
                         if (activeAlert != null) {
                             QcvnSignBadge(
                                 type = activeAlert.point.type,
-                                speedLimitKmh = activeAlert.point.speedLimitKmh,
+                                speedLimitKmh = activeAlert.point.speedLimitFor(vehicleProfile),
                                 size = if (isInPipMode) 28.dp else 44.dp
                             )
                         } else {
@@ -356,9 +415,11 @@ fun TopAlertBanner(
 fun SpeedometerHudCluster(
     speedKmh: Int,
     speedLimitKmh: Int,
+    vehicleProfile: VehicleProfile,
     isOverspeeding: Boolean,
     isDangerAlertActive: Boolean,
     isInPipMode: Boolean,
+    onToggleVehicleProfile: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val speedColor by animateColorAsState(
@@ -384,6 +445,14 @@ fun SpeedometerHudCluster(
         CockpitBorder
     }
 
+    val vehicleIcon = if (vehicleProfile == VehicleProfile.MOTORBIKE) {
+        Icons.Rounded.TwoWheeler
+    } else {
+        Icons.Rounded.DirectionsCar
+    }
+    val vehicleAccent = if (vehicleProfile == VehicleProfile.MOTORBIKE) SpeedSafeEmerald else CyanAccent
+    val vehicleCd = stringResource(R.string.vehicle_mode_cd, stringResource(vehicleProfile.labelRes))
+
     Surface(
         color = CockpitGlass,
         shape = RoundedCornerShape(if (isInPipMode) 16.dp else 22.dp),
@@ -396,17 +465,17 @@ fun SpeedometerHudCluster(
     ) {
         Row(
             modifier = Modifier.padding(
-                horizontal = if (isInPipMode) 10.dp else 14.dp,
-                vertical = if (isInPipMode) 8.dp else 10.dp
+                horizontal = if (isInPipMode) 8.dp else 14.dp,
+                vertical = if (isInPipMode) 6.dp else 10.dp
             ),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(if (isInPipMode) 10.dp else 12.dp)
+            horizontalArrangement = Arrangement.spacedBy(if (isInPipMode) 8.dp else 12.dp)
         ) {
             Column(horizontalAlignment = Alignment.Start) {
                 Text(
                     text = speedKmh.toString(),
                     style = if (isInPipMode) {
-                        MaterialTheme.typography.displayMedium.copy(fontSize = 26.sp, lineHeight = 28.sp)
+                        MaterialTheme.typography.displayMedium.copy(fontSize = 24.sp, lineHeight = 26.sp)
                     } else {
                         MaterialTheme.typography.displayLarge.copy(fontSize = 38.sp, lineHeight = 42.sp)
                     },
@@ -420,10 +489,35 @@ fun SpeedometerHudCluster(
                 )
             }
 
-            SpeedLimitSignBadge(
-                speedLimitKmh = speedLimitKmh,
-                diameterDp = if (isInPipMode) 40 else 52
-            )
+            // Speed limit sign + attached Vehicle Icon indicator (visible in both Full HUD & PiP!)
+            Box(
+                contentAlignment = Alignment.BottomEnd,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clickable(enabled = !isInPipMode, onClick = onToggleVehicleProfile)
+                    .semantics { contentDescription = vehicleCd }
+                    .testTag("speed_sign_vehicle_badge")
+            ) {
+                SpeedLimitSignBadge(
+                    speedLimitKmh = speedLimitKmh,
+                    diameterDp = if (isInPipMode) 38 else 52
+                )
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(if (isInPipMode) 18.dp else 22.dp)
+                        .clip(CircleShape)
+                        .background(CockpitObsidian)
+                        .border(1.4.dp, vehicleAccent, CircleShape)
+                ) {
+                    Icon(
+                        imageVector = vehicleIcon,
+                        contentDescription = null,
+                        tint = vehicleAccent,
+                        modifier = Modifier.size(if (isInPipMode) 11.dp else 14.dp)
+                    )
+                }
+            }
         }
     }
 }
@@ -495,7 +589,6 @@ fun CockpitActionRail(
             testTag = "voice_toggle_button"
         )
 
-        // Overpass API live OSM scanner toggle
         Surface(
             color = if (overpassScanEnabled) CyanAccent.copy(alpha = 0.22f) else CockpitGlass,
             shape = CircleShape,
@@ -550,7 +643,6 @@ fun CockpitActionRail(
             testTag = "settings_button"
         )
 
-        // + Báo điểm cá nhân
         FilledTonalButton(
             onClick = onOpenReportPoint,
             shape = RoundedCornerShape(16.dp),
@@ -714,6 +806,7 @@ fun LocationPermissionBanner(
 @Composable
 fun SelectedPointCallout(
     point: AlertPoint,
+    vehicleProfile: VehicleProfile,
     distanceMeters: Float,
     onNavigateToPoint: () -> Unit,
     onDeleteCustomPoint: ((String) -> Unit)? = null,
@@ -721,6 +814,8 @@ fun SelectedPointCallout(
     modifier: Modifier = Modifier
 ) {
     val accentColor = alertTypeColor(point.type)
+    val effectiveLimit = point.speedLimitFor(vehicleProfile)
+
     Surface(
         color = CockpitGlass,
         contentColor = Color.White,
@@ -742,7 +837,7 @@ fun SelectedPointCallout(
             ) {
                 QcvnSignBadge(
                     type = point.type,
-                    speedLimitKmh = point.speedLimitKmh,
+                    speedLimitKmh = effectiveLimit,
                     size = 44.dp
                 )
                 Column(modifier = Modifier.weight(1f)) {
@@ -759,6 +854,21 @@ fun SelectedPointCallout(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
+                        if (point.applicableVehicles != ApplicableVehicles.ALL) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(AlertNoStopAmber.copy(alpha = 0.22f))
+                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(point.applicableVehicles.labelRes),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = AlertNoStopAmber,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
                         if (point.source != AlertSource.DEFAULT) {
                             val tagRes = if (point.source == AlertSource.OVERPASS_OSM) {
                                 R.string.source_osm_tag

@@ -16,8 +16,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
@@ -31,8 +34,11 @@ import com.example.model.CameraFocusTarget
 import com.example.model.CardinalDirection
 import com.example.model.DrivingTelemetry
 import com.example.model.GeoCoordinate
+import com.example.model.MapCameraView
 import com.example.model.NavigationPhase
 import com.example.model.NavigationRoute
+import com.example.model.SignMarkerSize
+import com.example.model.VehicleProfile
 import com.example.service.OsmNavigationService
 import com.example.ui.components.QcvnSignRenderer
 import org.osmdroid.config.Configuration
@@ -53,12 +59,15 @@ import org.osmdroid.views.overlay.TilesOverlay
 import org.osmdroid.views.overlay.gestures.RotationGestureOverlay
 import java.io.File
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 @Composable
 fun OsmNavigationMap(
     telemetry: DrivingTelemetry,
+    vehicleProfile: VehicleProfile,
     mapBearingDegrees: Float,
     alertPoints: List<AlertPoint>,
     alternativeRoutes: List<NavigationRoute>,
@@ -68,6 +77,12 @@ fun OsmNavigationMap(
     pinnedDestinationName: String?,
     radiusMultiplier: Float,
     darkMapEnabled: Boolean,
+    mapCameraView: MapCameraView,
+    autoZoomBySpeed: Boolean,
+    signMarkerSize: SignMarkerSize,
+    autoDeclutterLowZoom: Boolean,
+    showCompassBeam: Boolean,
+    show3dBuildingsLayer: Boolean,
     followVehicle: Boolean,
     cameraFocusTarget: CameraFocusTarget?,
     cameraBoundsTarget: CameraBoundsTarget?,
@@ -88,6 +103,8 @@ fun OsmNavigationMap(
     val currentOnUserDrag = rememberUpdatedState(onUserDragMap)
     val currentOnSelectPoint = rememberUpdatedState(onSelectPoint)
     val currentOnManualRotate = rememberUpdatedState(onManualMapRotate)
+
+    var liveZoomLevel by remember { mutableDoubleStateOf(16.0) }
 
     remember(context) {
         val config = Configuration.getInstance()
@@ -131,7 +148,13 @@ fun OsmNavigationMap(
                     return false
                 }
 
-                override fun onZoom(event: ZoomEvent?): Boolean = false
+                override fun onZoom(event: ZoomEvent?): Boolean {
+                    val z = event?.zoomLevel ?: zoomLevelDouble
+                    if (abs(z - liveZoomLevel) >= 0.35) {
+                        liveZoomLevel = z
+                    }
+                    return false
+                }
             })
         }
     }
@@ -186,17 +209,51 @@ fun OsmNavigationMap(
         }
     }
 
-    LaunchedEffect(telemetry.coordinate, followVehicle) {
+    // Vehicle follow + Auto-Zoom by speed + 3D forward look-ahead camera center
+    LaunchedEffect(
+        telemetry.coordinate,
+        telemetry.speedKmh,
+        followVehicle,
+        autoZoomBySpeed,
+        mapCameraView
+    ) {
         if (followVehicle) {
-            mapView.controller.animateTo(
-                GeoPoint(telemetry.coordinate.lat, telemetry.coordinate.lng)
-            )
+            val targetPoint = if (mapCameraView == MapCameraView.VIEW_3D && telemetry.speedKmh >= 5) {
+                offsetCoordinateAhead(
+                    origin = telemetry.coordinate,
+                    bearingDegrees = telemetry.bearing,
+                    distanceMeters = 75.0
+                )
+            } else {
+                telemetry.coordinate
+            }
+
+            if (autoZoomBySpeed) {
+                val targetZoom = when {
+                    telemetry.speedKmh < 25 -> if (mapCameraView == MapCameraView.VIEW_3D) 17.5 else 16.9
+                    telemetry.speedKmh <= 55 -> if (mapCameraView == MapCameraView.VIEW_3D) 16.8 else 16.3
+                    telemetry.speedKmh <= 80 -> 15.9
+                    else -> 15.1
+                }
+                if (abs(mapView.zoomLevelDouble - targetZoom) > 0.45) {
+                    mapView.controller.animateTo(
+                        GeoPoint(targetPoint.lat, targetPoint.lng),
+                        targetZoom,
+                        480L
+                    )
+                } else {
+                    mapView.controller.animateTo(GeoPoint(targetPoint.lat, targetPoint.lng))
+                }
+            } else {
+                mapView.controller.animateTo(GeoPoint(targetPoint.lat, targetPoint.lng))
+            }
         }
     }
 
     val pinCache = remember(context) { mutableMapOf<String, Drawable>() }
     val bubbleCache = remember(context) { mutableMapOf<String, Drawable>() }
-    val vehicleBeamDrawable = remember(context) { createVehicleBeamPuckDrawable(context) }
+    val vehicleBeamDrawable = remember(context) { createVehiclePuckDrawable(context, includeBeam = true) }
+    val vehiclePuckOnlyDrawable = remember(context) { createVehiclePuckDrawable(context, includeBeam = false) }
     val destinationDrawable = remember(context) { createDestinationPinDrawable(context) }
 
     AndroidView(
@@ -207,7 +264,6 @@ fun OsmNavigationMap(
                 if (darkMapEnabled) TilesOverlay.INVERT_COLORS else null
             )
 
-            // Sync map rotation smoothly (osmdroid uses counter-clockwise orientation)
             val targetOrientation = -CardinalDirection.normalizeBearing(mapBearingDegrees)
             val currentOrientation = view.mapOrientation
             val angleDiff = abs(((targetOrientation - currentOrientation + 540f) % 360f) - 180f)
@@ -216,7 +272,6 @@ fun OsmNavigationMap(
             }
 
             view.overlays.clear()
-            // 0. Base gesture overlays (long-press pin + two-finger rotation)
             view.overlays.add(mapEventsOverlay)
             view.overlays.add(rotationGestureOverlay)
 
@@ -225,8 +280,19 @@ fun OsmNavigationMap(
             val hasRoute = activeRoute != null
             val isRoutePreview = navigationPhase == NavigationPhase.ROUTE_PREVIEW
 
-            // 1. Alert radius rings (corridor alerts highlighted strongly)
-            alertPoints.forEach { point ->
+            // Auto-declutter secondary signs at low zoom (< 13.8) when enabled
+            val displayedPoints = if (autoDeclutterLowZoom && liveZoomLevel < 13.8) {
+                alertPoints.filter { point ->
+                    point.type.group == AlertFilterGroup.CAMERA ||
+                        point.id in corridorIds ||
+                        point.type.isHighPriorityDanger
+                }
+            } else {
+                alertPoints
+            }
+
+            // 1. Alert radius rings
+            displayedPoints.forEach { point ->
                 val onCorridor = point.id in corridorIds
                 val alphaFill = when {
                     !hasRoute -> 34
@@ -252,10 +318,7 @@ fun OsmNavigationMap(
                 view.overlays.add(circle)
             }
 
-            // 2. Layered OSRM Routes:
-            //    - Unselected alternatives rendered below (slate #64748B + 42px transparent hit line)
-            //    - Selected route rendered on top (vivid blue #1A73E8 + navy casing #0D47A1)
-            //    - During NAVIGATING / ARRIVED, only the selected route is shown.
+            // 2. Layered OSRM Routes
             if (isRoutePreview && alternativeRoutes.size > 1) {
                 alternativeRoutes.forEachIndexed { idx, route ->
                     if (idx != selectedRouteIndex && route.polylinePoints.size >= 2) {
@@ -294,6 +357,19 @@ fun OsmNavigationMap(
 
             if (activeRoute != null && activeRoute.polylinePoints.size >= 2) {
                 val geoPts = activeRoute.polylinePoints.map { GeoPoint(it.lat, it.lng) }
+
+                // Optional 3D depth relief shadow beneath the active route when 3D layer is enabled
+                if (show3dBuildingsLayer || mapCameraView == MapCameraView.VIEW_3D) {
+                    val depthShadow = Polyline(view).apply {
+                        setPoints(geoPts)
+                        outlinePaint.color = AndroidColor.argb(if (show3dBuildingsLayer) 110 else 65, 0, 0, 0)
+                        outlinePaint.strokeWidth = if (show3dBuildingsLayer) 32f else 26f
+                        outlinePaint.strokeCap = Paint.Cap.ROUND
+                        outlinePaint.strokeJoin = Paint.Join.ROUND
+                    }
+                    view.overlays.add(depthShadow)
+                }
+
                 val routeCasing = Polyline(view).apply {
                     setPoints(geoPts)
                     outlinePaint.color = AndroidColor.parseColor("#0D47A1")
@@ -321,23 +397,26 @@ fun OsmNavigationMap(
                 view.overlays.add(routeHighlight)
             }
 
-            // 3. QCVN 41 Alert Markers
-            alertPoints.forEach { point ->
+            // 3. QCVN 41 Alert Markers (sized by SignMarkerSize & showing vehicle-specific limit!)
+            if (pinCache.size > 160) pinCache.clear()
+            displayedPoints.forEach { point ->
                 val onCorridor = point.id in corridorIds
-                val cacheKey = "${point.type.name}_${point.speedLimitKmh}_$onCorridor"
+                val effectiveLimit = point.speedLimitFor(vehicleProfile)
+                val cacheKey = "${point.type.name}_${effectiveLimit}_${onCorridor}_${signMarkerSize.name}"
                 val pinIcon = pinCache.getOrPut(cacheKey) {
                     QcvnSignRenderer.createMapPinDrawable(
                         context = context,
                         type = point.type,
-                        speedLimitKmh = point.speedLimitKmh,
-                        highlighted = onCorridor
+                        speedLimitKmh = effectiveLimit,
+                        highlighted = onCorridor,
+                        sizeScale = signMarkerSize.scaleFactor
                     )
                 }
 
                 val marker = Marker(view).apply {
                     position = GeoPoint(point.lat, point.lng)
                     title = point.type.defaultTitle
-                    snippet = "${point.name} • Tối đa ${point.speedLimitKmh} km/h"
+                    snippet = "${point.name} • Tối đa $effectiveLimit km/h"
                     setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
                     icon = pinIcon
                     alpha = if (hasRoute && !onCorridor) 0.52f else 1f
@@ -349,12 +428,11 @@ fun OsmNavigationMap(
                 view.overlays.add(marker)
             }
 
-            // 4. Floating Interactive Route Bubbles (Google Maps-style, shown only in ROUTE_PREVIEW)
+            // 4. Floating Interactive Route Bubbles (shown only in ROUTE_PREVIEW)
             if (isRoutePreview && alternativeRoutes.isNotEmpty()) {
                 if (bubbleCache.size > 48) bubbleCache.clear()
                 val fastestSeconds = alternativeRoutes.first().totalDurationSeconds
 
-                // Draw unselected bubbles first, selected bubble on top
                 val orderedIndices = alternativeRoutes.indices.sortedBy { it == selectedRouteIndex }
                 orderedIndices.forEach { idx ->
                     val route = alternativeRoutes[idx]
@@ -415,11 +493,11 @@ fun OsmNavigationMap(
                 view.overlays.add(destMarker)
             }
 
-            // 6. Live Vehicle Position Puck + Blue Directional Heading Beam Cone
+            // 6. Live Vehicle Position Puck (+ optional Blue Directional Heading Beam Cone)
             val vehicleMarker = Marker(view).apply {
                 position = GeoPoint(telemetry.coordinate.lat, telemetry.coordinate.lng)
                 setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
-                icon = vehicleBeamDrawable
+                icon = if (showCompassBeam) vehicleBeamDrawable else vehiclePuckOnlyDrawable
                 isFlat = true
                 rotation = -CardinalDirection.normalizeBearing(telemetry.bearing)
                 setInfoWindow(null)
@@ -431,6 +509,17 @@ fun OsmNavigationMap(
     )
 }
 
+private fun offsetCoordinateAhead(
+    origin: GeoCoordinate,
+    bearingDegrees: Float,
+    distanceMeters: Double
+): GeoCoordinate {
+    val rad = Math.toRadians(bearingDegrees.toDouble())
+    val dLat = (distanceMeters * cos(rad)) / 111_320.0
+    val dLng = (distanceMeters * sin(rad)) / (111_320.0 * cos(Math.toRadians(origin.lat)).coerceAtLeast(0.1))
+    return GeoCoordinate(origin.lat + dLat, origin.lng + dLng)
+}
+
 private fun alertGroupRgb(group: AlertFilterGroup): Triple<Int, Int, Int> = when (group) {
     AlertFilterGroup.CAMERA -> Triple(255, 59, 48)
     AlertFilterGroup.TRAFFIC_LIGHT -> Triple(255, 160, 0)
@@ -439,10 +528,6 @@ private fun alertGroupRgb(group: AlertFilterGroup): Triple<Int, Int, Int> = when
     AlertFilterGroup.HAZARD_INFRA -> Triple(255, 179, 0)
 }
 
-/**
- * Picks the point along [routeIndex]'s polyline that maximizes separation from all other
- * alternative routes so floating info bubbles do not stack on top of each other.
- */
 private fun findBestBubbleAnchor(
     routeIndex: Int,
     routes: List<NavigationRoute>
@@ -533,7 +618,6 @@ private fun createRouteBubbleDrawable(
     val rect = RectF(left, top, left + pillW, top + pillH)
     val cornerRadius = pillH / 2f
 
-    // Shadow
     val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = AndroidColor.argb(95, 0, 0, 0)
         style = Paint.Style.FILL
@@ -545,7 +629,6 @@ private fun createRouteBubbleDrawable(
         shadowPaint
     )
 
-    // Bubble fill & border
     val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = if (isSelected) AndroidColor.parseColor("#1A73E8") else AndroidColor.argb(238, 15, 23, 42)
         style = Paint.Style.FILL
@@ -556,7 +639,6 @@ private fun createRouteBubbleDrawable(
         strokeWidth = (if (isSelected) 1.8f else 1.2f) * density
     }
 
-    // Bottom pointer triangle
     val cx = width / 2f
     val pointer = Path().apply {
         moveTo(cx - 5.5f * density, rect.bottom - 1f * density)
@@ -568,11 +650,9 @@ private fun createRouteBubbleDrawable(
     canvas.drawRoundRect(rect, cornerRadius, cornerRadius, bgPaint)
     canvas.drawRoundRect(rect, cornerRadius, cornerRadius, borderPaint)
 
-    // Primary text
     val textCy = rect.centerY() - (textPaint.descent() + textPaint.ascent()) / 2f
     canvas.drawText(primaryText, rect.left + hPad, textCy, textPaint)
 
-    // Optional Camera count pill
     if (cameraBadgeText != null) {
         val badgeLeft = rect.left + hPad + primaryW + gap
         val badgeRect = RectF(
@@ -644,11 +724,7 @@ private fun createDestinationPinDrawable(context: Context): Drawable {
     return BitmapDrawable(context.resources, bitmap)
 }
 
-/**
- * Draws the Google Maps-style blue directional heading beam cone (68-degree fan)
- * radiating upward (0° forward) around the vehicle position puck.
- */
-private fun createVehicleBeamPuckDrawable(context: Context): Drawable {
+private fun createVehiclePuckDrawable(context: Context, includeBeam: Boolean): Drawable {
     val density = context.resources.displayMetrics.density
     val size = (116 * density).toInt()
     val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
@@ -656,24 +732,26 @@ private fun createVehicleBeamPuckDrawable(context: Context): Drawable {
     val cx = size / 2f
     val cy = size / 2f
 
-    val beamRadius = 54f * density
-    val beamRect = RectF(cx - beamRadius, cy - beamRadius, cx + beamRadius, cy + beamRadius)
-    val beamPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        shader = RadialGradient(
-            cx,
-            cy,
-            beamRadius,
-            intArrayOf(
-                AndroidColor.argb(175, 41, 151, 255),
-                AndroidColor.argb(95, 0, 229, 255),
-                AndroidColor.argb(0, 0, 229, 255)
-            ),
-            floatArrayOf(0.15f, 0.58f, 1.0f),
-            Shader.TileMode.CLAMP
-        )
+    if (includeBeam) {
+        val beamRadius = 54f * density
+        val beamRect = RectF(cx - beamRadius, cy - beamRadius, cx + beamRadius, cy + beamRadius)
+        val beamPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            shader = RadialGradient(
+                cx,
+                cy,
+                beamRadius,
+                intArrayOf(
+                    AndroidColor.argb(175, 41, 151, 255),
+                    AndroidColor.argb(95, 0, 229, 255),
+                    AndroidColor.argb(0, 0, 229, 255)
+                ),
+                floatArrayOf(0.15f, 0.58f, 1.0f),
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawArc(beamRect, -124f, 68f, true, beamPaint)
     }
-    canvas.drawArc(beamRect, -124f, 68f, true, beamPaint)
 
     val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = AndroidColor.argb(56, 41, 151, 255)

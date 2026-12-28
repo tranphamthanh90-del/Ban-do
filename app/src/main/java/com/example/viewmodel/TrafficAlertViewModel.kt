@@ -14,21 +14,27 @@ import com.example.model.AlertPoint
 import com.example.model.AlertPreferences
 import com.example.model.AlertSource
 import com.example.model.AlertType
+import com.example.model.ApplicableVehicles
 import com.example.model.CameraBoundsTarget
 import com.example.model.CameraFocusTarget
 import com.example.model.CardinalDirection
 import com.example.model.DrivingTelemetry
 import com.example.model.GeoCoordinate
 import com.example.model.ManeuverKind
+import com.example.model.MapCameraView
 import com.example.model.MapOrientationMode
+import com.example.model.MapThemeStyle
 import com.example.model.NavigationPhase
 import com.example.model.NavigationRoute
 import com.example.model.NavigationStep
 import com.example.model.PlaceSuggestion
+import com.example.model.RoadEnvironment
+import com.example.model.SignMarkerSize
 import com.example.model.VehicleProfile
 import com.example.model.VoiceAnnouncement
 import com.example.service.OsmNavigationService
 import com.example.service.OverpassAlertService
+import java.util.Calendar
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -90,6 +96,9 @@ data class TrafficAlertUiState(
 
     val isDangerAlertActive: Boolean
         get() = isOverspeeding || (activeAlert?.point?.type?.isHighPriorityDanger == true)
+
+    val isDarkMapEffective: Boolean
+        get() = preferences.isDarkMapActive(Calendar.getInstance().get(Calendar.HOUR_OF_DAY))
 }
 
 class TrafficAlertViewModel(application: Application) : AndroidViewModel(application) {
@@ -110,13 +119,34 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
     private val spokenStepThresholds = mutableSetOf<String>()
     private var lastAlertSpokenKey: String? = null
     private var lastAlertSpokenTimeMs: Long = 0L
+    private var hasAppliedInitialOrientation: Boolean = false
 
     init {
         viewModelScope.launch {
             preferencesRepository.preferencesFlow.collect { prefs ->
                 val wasOverpassEnabled = _uiState.value.preferences.overpassScanEnabled
+                val applyOrientationNow = !hasAppliedInitialOrientation
+                hasAppliedInitialOrientation = true
+
                 _uiState.update { state ->
-                    rebuildMergedPoints(state.copy(preferences = prefs))
+                    val nextOrientation = if (applyOrientationNow) {
+                        prefs.defaultOrientationMode
+                    } else {
+                        state.orientationMode
+                    }
+                    val nextBearing = if (applyOrientationNow) {
+                        if (nextOrientation == MapOrientationMode.HEADING_UP) state.telemetry.bearing else 0f
+                    } else {
+                        state.mapBearingDegrees
+                    }
+                    rebuildMergedPoints(
+                        state.copy(
+                            preferences = prefs,
+                            vehicleProfile = prefs.vehicleProfile,
+                            orientationMode = nextOrientation,
+                            mapBearingDegrees = nextBearing
+                        )
+                    )
                 }
                 if (prefs.overpassScanEnabled && !wasOverpassEnabled) {
                     scanOverpassAroundCurrent(forceRefresh = false)
@@ -139,6 +169,7 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
     }
 
     private fun rebuildMergedPoints(state: TrafficAlertUiState): TrafficAlertUiState {
+        val activeVehicle = state.preferences.vehicleProfile
         val combined = buildList {
             addAll(state.defaultAlertPoints)
             if (state.preferences.overpassScanEnabled) {
@@ -146,7 +177,9 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
             }
             addAll(state.customAlertPoints)
         }
-        val visible = combined.filter { it.type.group in state.preferences.enabledGroups }
+        val visible = combined.filter {
+            it.type.group in state.preferences.enabledGroups && it.appliesTo(activeVehicle)
+        }
         val updatedRoutes = state.alternativeRoutes.map { route ->
             attachCorridorAlerts(route, visible)
         }
@@ -316,10 +349,13 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         type: AlertType,
         customName: String,
         speedLimitKmh: Int,
+        applicableVehicles: ApplicableVehicles = ApplicableVehicles.ALL,
         coordinate: GeoCoordinate = _uiState.value.telemetry.coordinate
     ) {
         val context = getApplication<Application>()
         val cleanName = customName.trim().ifBlank { context.getString(type.titleRes) }
+        val safeSpeed = speedLimitKmh.coerceIn(30, 120)
+        val motoSpeed = if (applicableVehicles == ApplicableVehicles.MOTO) safeSpeed else safeSpeed.coerceAtMost(70)
         val newPoint = AlertPoint(
             id = "user_${System.currentTimeMillis()}",
             name = cleanName,
@@ -327,7 +363,10 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
             lat = coordinate.lat,
             lng = coordinate.lng,
             type = type,
-            speedLimitKmh = speedLimitKmh.coerceIn(30, 120),
+            speedLimitKmh = safeSpeed,
+            speedLimitCar = safeSpeed,
+            speedLimitMoto = motoSpeed,
+            applicableVehicles = applicableVehicles,
             alertRadiusMeters = if (type.isHighPriorityDanger) 350f else 250f,
             source = AlertSource.USER_CUSTOM
         )
@@ -479,9 +518,48 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         calculateRoutesTo(destination = point.coordinate, destinationName = point.name)
     }
 
+    fun toggleVehicleProfile() {
+        val next = if (_uiState.value.vehicleProfile == VehicleProfile.MOTORBIKE) {
+            VehicleProfile.CAR
+        } else {
+            VehicleProfile.MOTORBIKE
+        }
+        setVehicleProfile(next)
+    }
+
     fun setVehicleProfile(profile: VehicleProfile) {
         if (_uiState.value.vehicleProfile == profile) return
-        _uiState.update { it.copy(vehicleProfile = profile) }
+        val context = getApplication<Application>()
+        _uiState.update { state ->
+            rebuildMergedPoints(
+                state.copy(
+                    vehicleProfile = profile,
+                    preferences = state.preferences.copy(vehicleProfile = profile)
+                )
+            )
+        }
+        viewModelScope.launch { preferencesRepository.setVehicleProfile(profile) }
+        evaluateTelemetry(_uiState.value.telemetry, emitVoice = false)
+
+        val message = context.getString(
+            if (profile == VehicleProfile.MOTORBIKE) {
+                R.string.tts_switched_motorbike
+            } else {
+                R.string.tts_switched_car
+            }
+        )
+        emitToast(message)
+        if (_uiState.value.preferences.voiceAlertsEnabled) {
+            emitVoice(
+                VoiceAnnouncement(
+                    key = "vehicle_mode_${profile.name}_${System.currentTimeMillis()}",
+                    message = message,
+                    playDangerBeep = false,
+                    priority = 2
+                )
+            )
+        }
+
         val existingRoute = _uiState.value.activeRoute
         if (existingRoute != null) {
             calculateRoutesTo(
@@ -858,13 +936,17 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
             )
         }
 
+        val activeVehicle = state.preferences.vehicleProfile
         val newSpeedLimit = when {
-            nearestPoint == null -> DEFAULT_SPEED_LIMIT_KMH
+            nearestPoint == null -> state.preferences.defaultRoadEnvironment.defaultSpeedFor(activeVehicle)
             nearestPoint.type == AlertType.END_RESTRICTIONS ||
-                nearestPoint.type == AlertType.RESIDENTIAL_EXIT -> 80
-            else -> nearestPoint.speedLimitKmh
+                nearestPoint.type == AlertType.RESIDENTIAL_EXIT ->
+                RoadEnvironment.RURAL_TWO_WAY.defaultSpeedFor(activeVehicle)
+            nearestPoint.type == AlertType.RESIDENTIAL_ENTER ->
+                RoadEnvironment.URBAN_TWO_WAY.defaultSpeedFor(activeVehicle)
+            else -> nearestPoint.speedLimitFor(activeVehicle)
         }
-        val overspeeding = telemetry.speedKmh > newSpeedLimit
+        val overspeeding = telemetry.speedKmh > (newSpeedLimit + state.preferences.overspeedToleranceKmh)
 
         // Turn-by-turn evaluation
         var updatedPhase = state.navigationPhase
@@ -1111,6 +1193,14 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
+    fun setRoadEnvironment(environment: RoadEnvironment) {
+        viewModelScope.launch { preferencesRepository.setRoadEnvironment(environment) }
+    }
+
+    fun setOverspeedToleranceKmh(tolerance: Int) {
+        viewModelScope.launch { preferencesRepository.setOverspeedToleranceKmh(tolerance) }
+    }
+
     fun toggleVoiceAlerts() {
         val next = !_uiState.value.preferences.voiceAlertsEnabled
         viewModelScope.launch { preferencesRepository.setVoiceAlertsEnabled(next) }
@@ -1128,8 +1218,46 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         viewModelScope.launch { preferencesRepository.setAutoPipEnabled(enabled) }
     }
 
-    fun setDarkMapEnabled(enabled: Boolean) {
-        viewModelScope.launch { preferencesRepository.setDarkMapEnabled(enabled) }
+    fun setMapThemeStyle(style: MapThemeStyle) {
+        viewModelScope.launch { preferencesRepository.setMapThemeStyle(style) }
+    }
+
+    fun setMapCameraView(view: MapCameraView) {
+        viewModelScope.launch { preferencesRepository.setMapCameraView(view) }
+    }
+
+    fun setDefaultOrientationMode(mode: MapOrientationMode) {
+        _uiState.update { state ->
+            state.copy(
+                orientationMode = mode,
+                mapBearingDegrees = if (mode == MapOrientationMode.HEADING_UP) state.telemetry.bearing else 0f
+            )
+        }
+        viewModelScope.launch { preferencesRepository.setDefaultOrientationMode(mode) }
+    }
+
+    fun setAutoZoomBySpeed(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setAutoZoomBySpeed(enabled) }
+    }
+
+    fun setSignMarkerSize(size: SignMarkerSize) {
+        viewModelScope.launch { preferencesRepository.setSignMarkerSize(size) }
+    }
+
+    fun setAutoDeclutterLowZoom(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setAutoDeclutterLowZoom(enabled) }
+    }
+
+    fun setShowCompassBeam(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setShowCompassBeam(enabled) }
+    }
+
+    fun setShow3dBuildingsLayer(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setShow3dBuildingsLayer(enabled) }
+    }
+
+    fun setKeepScreenOn(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setKeepScreenOn(enabled) }
     }
 
     fun setRadiusMultiplier(multiplier: Float) {

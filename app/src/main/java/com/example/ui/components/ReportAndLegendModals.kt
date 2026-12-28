@@ -84,12 +84,13 @@ import kotlinx.coroutines.delay
 
 @Composable
 fun ReportAlertPointDialog(
-    onSave: (type: AlertType, note: String, speedLimitKmh: Int) -> Unit,
+    onSave: (type: AlertType, note: String, speedLimitKmh: Int, applicable: com.example.model.ApplicableVehicles) -> Unit,
     onDismiss: () -> Unit
 ) {
     var selectedGroup by remember { mutableStateOf(AlertFilterGroup.CAMERA) }
     var selectedType by remember { mutableStateOf(AlertType.SPEED_CAMERA) }
     var selectedSpeed by remember { mutableIntStateOf(50) }
+    var selectedVehicles by remember { mutableStateOf(com.example.model.ApplicableVehicles.ALL) }
     var noteText by remember { mutableStateOf("") }
 
     val typesInGroup = remember(selectedGroup) {
@@ -107,7 +108,7 @@ fun ReportAlertPointDialog(
             shadowElevation = 16.dp,
             modifier = Modifier
                 .fillMaxWidth(0.94f)
-                .heightIn(max = 640.dp)
+                .heightIn(max = 660.dp)
                 .testTag("report_point_dialog")
         ) {
             Column(
@@ -156,7 +157,6 @@ fun ReportAlertPointDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
-                    // Group selector chips
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -177,7 +177,6 @@ fun ReportAlertPointDialog(
                         }
                     }
 
-                    // QCVN 41 sign options within selected group
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         typesInGroup.forEach { type ->
                             val isSelected = selectedType == type
@@ -239,7 +238,27 @@ fun ReportAlertPointDialog(
                         }
                     }
 
-                    // Speed limit chips (30..120 km/h)
+                    Text(
+                        text = stringResource(R.string.report_select_vehicles),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        com.example.model.ApplicableVehicles.entries.forEach { target ->
+                            FilterChip(
+                                selected = selectedVehicles == target,
+                                onClick = { selectedVehicles = target },
+                                label = { Text(stringResource(target.labelRes)) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("report_vehicle_${target.serializedKey}")
+                            )
+                        }
+                    }
+
                     Text(
                         text = stringResource(R.string.report_select_speed),
                         style = MaterialTheme.typography.labelLarge,
@@ -261,7 +280,6 @@ fun ReportAlertPointDialog(
                         }
                     }
 
-                    // Optional custom note
                     OutlinedTextField(
                         value = noteText,
                         onValueChange = { noteText = it },
@@ -289,7 +307,7 @@ fun ReportAlertPointDialog(
                         Text(stringResource(R.string.action_cancel))
                     }
                     Button(
-                        onClick = { onSave(selectedType, noteText, selectedSpeed) },
+                        onClick = { onSave(selectedType, noteText, selectedSpeed, selectedVehicles) },
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = SpeedSafeEmerald,
