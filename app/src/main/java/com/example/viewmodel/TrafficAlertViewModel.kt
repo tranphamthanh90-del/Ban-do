@@ -110,7 +110,7 @@ data class TrafficAlertUiState(
 class TrafficAlertViewModel(application: Application) : AndroidViewModel(application) {
 
     private val preferencesRepository = AlertPreferencesRepository(application)
-    private val navigationService = OsmNavigationService()
+    private val navigationService = OsmNavigationService(application)
     private val overpassService = OverpassAlertService()
 
     private val _uiState = MutableStateFlow(TrafficAlertUiState())
@@ -541,7 +541,10 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         gmapResolveJob?.cancel()
         gmapResolveJob = viewModelScope.launch {
             _uiState.update { it.copy(isResolvingGmapInput = true, gmapInputError = null) }
-            val result = navigationService.resolveCoordinateOrGmapLink(trimmed)
+            val result = navigationService.resolveCoordinateOrGmapLink(
+                rawInput = trimmed,
+                biasCenter = _uiState.value.telemetry.coordinate
+            )
             result.fold(
                 onSuccess = { place ->
                     _uiState.update {
