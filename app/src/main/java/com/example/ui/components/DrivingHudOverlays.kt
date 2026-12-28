@@ -10,6 +10,8 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
@@ -82,6 +84,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -415,6 +418,205 @@ fun TopAlertBanner(
                                 .height(4.dp)
                                 .clip(RoundedCornerShape(4.dp))
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun FloatingAlertSignCard(
+    nearbyAlerts: List<ActiveAlert>,
+    vehicleProfile: VehicleProfile,
+    isOverspeeding: Boolean,
+    isInPipMode: Boolean,
+    onSelectAlert: (AlertPoint) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val primaryAlert = nearbyAlerts.firstOrNull()
+    val secondaryAlerts = if (nearbyAlerts.size > 1) nearbyAlerts.drop(1).take(2) else emptyList()
+
+    val pulseTransition = rememberInfiniteTransition(label = "floating_sign_pulse")
+    val pulseAlpha by pulseTransition.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(520),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "floating_sign_border_alpha"
+    )
+
+    AnimatedVisibility(
+        visible = primaryAlert != null,
+        enter = scaleIn(
+            initialScale = 0.78f,
+            animationSpec = spring(dampingRatio = 0.72f)
+        ) + fadeIn(animationSpec = tween(200)),
+        exit = scaleOut(targetScale = 0.82f, animationSpec = tween(180)) + fadeOut(animationSpec = tween(180)),
+        modifier = modifier
+    ) {
+        if (primaryAlert != null) {
+            val accentColor = alertTypeColor(primaryAlert.point.type)
+            val isDanger = isOverspeeding || primaryAlert.point.type.isHighPriorityDanger
+            val borderColor = if (isDanger) {
+                SpeedDangerRed.copy(alpha = pulseAlpha)
+            } else {
+                accentColor.copy(alpha = 0.88f)
+            }
+            val signTitle = stringResource(primaryAlert.point.type.titleRes)
+            val cdText = stringResource(
+                R.string.alert_sign_box_cd,
+                signTitle,
+                primaryAlert.distanceMeters
+            )
+
+            Column(
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalAlignment = Alignment.Start
+            ) {
+                Surface(
+                    color = CockpitGlass,
+                    shape = RoundedCornerShape(if (isInPipMode) 14.dp else 20.dp),
+                    border = BorderStroke(if (isDanger) 2.2.dp else 1.5.dp, borderColor),
+                    shadowElevation = if (isDanger) 14.dp else 10.dp,
+                    modifier = Modifier
+                        .widthIn(
+                            min = if (isInPipMode) 88.dp else 128.dp,
+                            max = if (isInPipMode) 118.dp else 156.dp
+                        )
+                        .clip(RoundedCornerShape(if (isInPipMode) 14.dp else 20.dp))
+                        .clickable(enabled = !isInPipMode) { onSelectAlert(primaryAlert.point) }
+                        .semantics { contentDescription = cdText }
+                        .testTag("floating_alert_sign_box")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(
+                            horizontal = if (isInPipMode) 8.dp else 10.dp,
+                            vertical = if (isInPipMode) 6.dp else 9.dp
+                        ),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(if (isInPipMode) 4.dp else 6.dp)
+                    ) {
+                        // Top QCVN code pill + live distance badge
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(accentColor.copy(alpha = 0.24f))
+                                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = primaryAlert.point.type.qcvnCode,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = if (isInPipMode) 9.sp else 10.sp
+                                    ),
+                                    color = accentColor,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1
+                                )
+                            }
+                            Text(
+                                text = stringResource(
+                                    R.string.alert_sign_box_distance_m,
+                                    primaryAlert.distanceMeters
+                                ),
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = if (isInPipMode) 10.sp else 12.sp
+                                ),
+                                color = if (isDanger) SpeedDangerRed else Color.White,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1
+                            )
+                        }
+
+                        // Large official QCVN 41 sign graphic
+                        QcvnSignBadge(
+                            type = primaryAlert.point.type,
+                            speedLimitKmh = primaryAlert.point.speedLimitFor(vehicleProfile),
+                            size = if (isInPipMode) 38.dp else 64.dp
+                        )
+
+                        // Vietnamese sign name
+                        Text(
+                            text = signTitle,
+                            style = if (isInPipMode) {
+                                MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 11.sp)
+                            } else {
+                                MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp, lineHeight = 14.sp)
+                            },
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+
+                        // Compact proximity progress bar
+                        if (!isInPipMode) {
+                            LinearProgressIndicator(
+                                progress = { primaryAlert.proximityFraction },
+                                color = if (isDanger) SpeedDangerRed else accentColor,
+                                trackColor = Color.White.copy(alpha = 0.16f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                            )
+                        }
+                    }
+                }
+
+                // Up to 2 simultaneous secondary QCVN 41 signs when overlapping zones occur
+                if (!isInPipMode && secondaryAlerts.isNotEmpty()) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        secondaryAlerts.forEach { sec ->
+                            val secColor = alertTypeColor(sec.point.type)
+                            val secTitle = stringResource(sec.point.type.titleRes)
+                            val secCd = stringResource(R.string.alert_sign_box_cd, secTitle, sec.distanceMeters)
+                            Surface(
+                                color = CockpitGlass,
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.2.dp, secColor.copy(alpha = 0.75f)),
+                                shadowElevation = 8.dp,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { onSelectAlert(sec.point) }
+                                    .semantics { contentDescription = secCd }
+                                    .testTag("floating_alert_secondary_${sec.point.type.name.lowercase()}")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    QcvnSignBadge(
+                                        type = sec.point.type,
+                                        speedLimitKmh = sec.point.speedLimitFor(vehicleProfile),
+                                        size = 34.dp
+                                    )
+                                    Text(
+                                        text = stringResource(
+                                            R.string.alert_sign_box_distance_m,
+                                            sec.distanceMeters
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

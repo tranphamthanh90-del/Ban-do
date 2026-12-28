@@ -1,6 +1,6 @@
 {
-  "name": "Map Cảnh Báo",
-  "description": "Bản đồ cảnh báo camera phạt nguội, cấm dừng đỗ, giới hạn tốc độ bằng giọng nói tiếng Việt và chế độ PiP.",
+  "name": "Map Chỉ Đường và Cảnh Báo",
+  "description": "Bản đồ chỉ đường mượt mà 60fps và cảnh báo giao thông QCVN 41: camera phạt nguội, khu đông dân cư, đường 1 chiều/2 chiều, biển cấm dừng đỗ bằng giọng nói tiếng Việt và chế độ PiP.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

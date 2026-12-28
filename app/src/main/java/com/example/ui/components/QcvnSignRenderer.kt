@@ -276,6 +276,167 @@ object QcvnSignRenderer {
                 canvas.drawRoundRect(RectF(cx - r * 0.42f, cy - r * 0.16f, cx + r * 0.42f, cy + r * 0.24f), r * 0.12f, r * 0.12f, carPaint)
                 drawRedSlash(canvas, cx, cy, r * 0.74f, r * 0.15f)
             }
+            AlertType.ROAD_PROHIBITED -> {
+                // P.101: White circle with bold red rim (Đường cấm)
+                drawProhibitionCircle(
+                    canvas,
+                    cx,
+                    cy,
+                    r,
+                    fillColor = AndroidColor.WHITE,
+                    borderColor = redColor,
+                    borderFraction = 0.24f
+                )
+            }
+            AlertType.NO_CAR -> {
+                // P.103a: Red-rimmed circle, car front silhouette + red diagonal slash
+                drawProhibitionCircle(canvas, cx, cy, r, fillColor = AndroidColor.WHITE, borderColor = redColor)
+                val carPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = darkColor }
+                canvas.drawRoundRect(
+                    RectF(cx - r * 0.34f, cy - r * 0.34f, cx + r * 0.34f, cy - r * 0.04f),
+                    r * 0.12f,
+                    r * 0.12f,
+                    carPaint
+                )
+                canvas.drawRoundRect(
+                    RectF(cx - r * 0.48f, cy - r * 0.12f, cx + r * 0.48f, cy + r * 0.24f),
+                    r * 0.10f,
+                    r * 0.10f,
+                    carPaint
+                )
+                // Wheels
+                canvas.drawRoundRect(
+                    RectF(cx - r * 0.42f, cy + r * 0.18f, cx - r * 0.20f, cy + r * 0.38f),
+                    r * 0.05f,
+                    r * 0.05f,
+                    carPaint
+                )
+                canvas.drawRoundRect(
+                    RectF(cx + r * 0.20f, cy + r * 0.18f, cx + r * 0.42f, cy + r * 0.38f),
+                    r * 0.05f,
+                    r * 0.05f,
+                    carPaint
+                )
+                // Headlights
+                val lightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = AndroidColor.WHITE }
+                canvas.drawCircle(cx - r * 0.30f, cy + r * 0.06f, r * 0.07f, lightPaint)
+                canvas.drawCircle(cx + r * 0.30f, cy + r * 0.06f, r * 0.07f, lightPaint)
+                drawRedSlash(canvas, cx, cy, r * 0.74f, r * 0.15f)
+            }
+            AlertType.NO_MOTORBIKE -> {
+                // P.104: Red-rimmed circle, motorbike silhouette + red diagonal slash
+                drawProhibitionCircle(canvas, cx, cy, r, fillColor = AndroidColor.WHITE, borderColor = redColor)
+                val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = darkColor
+                    style = Paint.Style.STROKE
+                    strokeWidth = r * 0.11f
+                    strokeCap = Paint.Cap.ROUND
+                    strokeJoin = Paint.Join.ROUND
+                }
+                val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = darkColor }
+                // Front & rear wheels
+                canvas.drawCircle(cx - r * 0.32f, cy + r * 0.22f, r * 0.16f, strokePaint)
+                canvas.drawCircle(cx + r * 0.32f, cy + r * 0.22f, r * 0.16f, strokePaint)
+                // Frame & handlebar
+                val frame = Path().apply {
+                    moveTo(cx - r * 0.30f, cy + r * 0.18f)
+                    lineTo(cx - r * 0.04f, cy - r * 0.02f)
+                    lineTo(cx + r * 0.26f, cy - r * 0.02f)
+                    lineTo(cx + r * 0.32f, cy + r * 0.18f)
+                    moveTo(cx + r * 0.18f, cy - r * 0.02f)
+                    lineTo(cx + r * 0.12f, cy - r * 0.26f)
+                    lineTo(cx + r * 0.28f, cy - r * 0.28f)
+                }
+                canvas.drawPath(frame, strokePaint)
+                // Rider head & torso
+                canvas.drawCircle(cx - r * 0.06f, cy - r * 0.32f, r * 0.10f, fillPaint)
+                drawRedSlash(canvas, cx, cy, r * 0.74f, r * 0.15f)
+            }
+            AlertType.NO_TRUCK -> {
+                // P.106a: Red-rimmed circle, cargo truck silhouette + red diagonal slash
+                drawProhibitionCircle(canvas, cx, cy, r, fillColor = AndroidColor.WHITE, borderColor = redColor)
+                val truckPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = darkColor }
+                // Cargo box
+                canvas.drawRoundRect(
+                    RectF(cx - r * 0.50f, cy - r * 0.28f, cx + r * 0.12f, cy + r * 0.18f),
+                    r * 0.06f,
+                    r * 0.06f,
+                    truckPaint
+                )
+                // Cab
+                canvas.drawRoundRect(
+                    RectF(cx + r * 0.16f, cy - r * 0.12f, cx + r * 0.48f, cy + r * 0.18f),
+                    r * 0.06f,
+                    r * 0.06f,
+                    truckPaint
+                )
+                // Wheels
+                canvas.drawCircle(cx - r * 0.28f, cy + r * 0.26f, r * 0.11f, truckPaint)
+                canvas.drawCircle(cx + r * 0.30f, cy + r * 0.26f, r * 0.11f, truckPaint)
+                drawRedSlash(canvas, cx, cy, r * 0.74f, r * 0.15f)
+            }
+            AlertType.ONE_WAY_ROAD -> {
+                // I.407a: Official blue square sign with bold white upward arrow (Đường một chiều)
+                val rect = RectF(cx - r * 0.86f, cy - r * 0.86f, cx + r * 0.86f, cy + r * 0.86f)
+                val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = blueColor }
+                val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = AndroidColor.WHITE
+                    style = Paint.Style.STROKE
+                    strokeWidth = r * 0.10f
+                }
+                canvas.drawRoundRect(rect, r * 0.20f, r * 0.20f, fill)
+                canvas.drawRoundRect(rect, r * 0.20f, r * 0.20f, border)
+
+                val arrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = AndroidColor.WHITE
+                    style = Paint.Style.FILL
+                }
+                val arrowPath = Path().apply {
+                    moveTo(cx, cy - r * 0.58f)
+                    lineTo(cx + r * 0.38f, cy - r * 0.10f)
+                    lineTo(cx + r * 0.16f, cy - r * 0.10f)
+                    lineTo(cx + r * 0.16f, cy + r * 0.56f)
+                    lineTo(cx - r * 0.16f, cy + r * 0.56f)
+                    lineTo(cx - r * 0.16f, cy - r * 0.10f)
+                    lineTo(cx - r * 0.38f, cy - r * 0.10f)
+                    close()
+                }
+                canvas.drawPath(arrowPath, arrowPaint)
+            }
+            AlertType.TWO_WAY_ROAD -> {
+                // W.204: Official yellow warning triangle with opposite up/down black arrows (Đường hai chiều)
+                drawWarningTriangle(canvas, cx, cy, r)
+                val arrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = darkColor
+                    style = Paint.Style.FILL
+                }
+                // Left downward arrow
+                val leftArrow = Path().apply {
+                    val lx = cx - r * 0.18f
+                    moveTo(lx, cy + r * 0.50f)
+                    lineTo(lx - r * 0.16f, cy + r * 0.26f)
+                    lineTo(lx - r * 0.06f, cy + r * 0.26f)
+                    lineTo(lx - r * 0.06f, cy - r * 0.12f)
+                    lineTo(lx + r * 0.06f, cy - r * 0.12f)
+                    lineTo(lx + r * 0.06f, cy + r * 0.26f)
+                    lineTo(lx + r * 0.16f, cy + r * 0.26f)
+                    close()
+                }
+                // Right upward arrow
+                val rightArrow = Path().apply {
+                    val rx = cx + r * 0.18f
+                    moveTo(rx, cy - r * 0.24f)
+                    lineTo(rx - r * 0.16f, cy + r * 0.00f)
+                    lineTo(rx - r * 0.06f, cy + r * 0.00f)
+                    lineTo(rx - r * 0.06f, cy + r * 0.42f)
+                    lineTo(rx + r * 0.06f, cy + r * 0.42f)
+                    lineTo(rx + r * 0.06f, cy + r * 0.00f)
+                    lineTo(rx + r * 0.16f, cy + r * 0.00f)
+                    close()
+                }
+                canvas.drawPath(leftArrow, arrowPaint)
+                canvas.drawPath(rightArrow, arrowPaint)
+            }
 
             // === 4. ĐÈN ĐỎ, NGUY HIỂM & HẠ TẦNG ===
             AlertType.TRAFFIC_LIGHT -> {

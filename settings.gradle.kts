@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Map Cảnh Báo"
+rootProject.name = "Map Chỉ Đường và Cảnh Báo"
 
 include(":app")

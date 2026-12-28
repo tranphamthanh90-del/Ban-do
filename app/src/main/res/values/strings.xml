@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Map Cảnh Báo</string>
+    <string name="app_name">Map Chỉ Đường và Cảnh Báo</string>
     <string name="app_version_tag">Ver 2.1</string>
     <string name="author_credit">Tác giả: Trần Phạm Thành</string>
     <string name="version_author_footer">Phiên bản Ver 2.1 • Tác giả: Trần Phạm Thành</string>
@@ -32,6 +32,12 @@
     <string name="alert_type_no_uturn">Cấm quay đầu</string>
     <string name="alert_type_no_entry">Cấm đi ngược chiều</string>
     <string name="alert_type_no_vehicle_hour">Cấm xe máy / ô tô theo giờ</string>
+    <string name="alert_type_road_prohibited">Đường cấm</string>
+    <string name="alert_type_no_car">Cấm ô tô</string>
+    <string name="alert_type_no_motorbike">Cấm xe mô tô / xe máy</string>
+    <string name="alert_type_no_truck">Cấm xe tải</string>
+    <string name="alert_type_one_way_road">Đường một chiều</string>
+    <string name="alert_type_two_way_road">Đường hai chiều</string>
 
     <string name="alert_type_traffic_light">Nút giao đèn đỏ</string>
     <string name="alert_type_intersection">Giao lộ nguy hiểm</string>
@@ -152,8 +158,8 @@
     <string name="report_select_vehicles">Áp dụng cho phương tiện</string>
     <string name="report_saved_toast">Đã lưu điểm cảnh báo cá nhân mới</string>
     <string name="report_deleted_toast">Đã xóa điểm cảnh báo cá nhân</string>
-    <string name="overpass_scanning_toast">Đang quét đèn đỏ &amp; camera từ OpenStreetMap…</string>
-    <string name="overpass_loaded_toast">Đã tải %1$d điểm đèn đỏ &amp; camera từ OSM</string>
+    <string name="overpass_scanning_toast">Đang quét biển cấm, đường 1 chiều, đèn đỏ &amp; camera từ OSM…</string>
+    <string name="overpass_loaded_toast">Đã tải %1$d điểm cảnh báo &amp; biển báo từ OSM</string>
     <string name="overpass_error_toast">Không thể tải dữ liệu Overpass lúc này</string>
     <string name="backup_export_json">Xuất JSON</string>
     <string name="backup_import_json">Nhập JSON</string>
@@ -229,17 +235,17 @@
     <string name="map_settings_keep_screen_desc">Chống tự tắt màn hình trong lúc mở bản đồ dẫn đường</string>
 
     <!-- Category 3: Data & Personal Points -->
-    <string name="settings_overpass_title">Quét đèn đỏ &amp; Camera OSM quanh đây</string>
-    <string name="settings_overpass_desc">Tự động tải đèn tín hiệu &amp; camera từ Overpass API (có cache)</string>
+    <string name="settings_overpass_title">Quét biển báo, đường 1 chiều &amp; Camera OSM</string>
+    <string name="settings_overpass_desc">Tự động tải đèn đỏ, camera, đường 1 chiều &amp; biển cấm từ Overpass API</string>
     <string name="settings_personal_backup_section">Sao lưu điểm cảnh báo cá nhân (%1$d điểm)</string>
     <string name="settings_sign_legend_button">Danh sách biển báo QCVN 41</string>
     <string name="sign_legend_title">Danh sách biển báo QCVN 41</string>
 
     <!-- Category 4: About & Ver 2.1 -->
     <string name="about_button_cd">Giới thiệu ứng dụng</string>
-    <string name="about_dialog_title">Map Cảnh Báo Ver 2.1</string>
+    <string name="about_dialog_title">Map Chỉ Đường và Cảnh Báo Ver 2.1</string>
     <string name="about_whats_new_title">Điểm mới ở Ver 2.1</string>
-    <string name="about_dialog_body">Ứng dụng bản đồ dẫn đường &amp; cảnh báo giao thông Việt Nam hoàn toàn miễn phí trên nền OpenStreetMap.\n\nĐiểm mới ở Ver 2.1:\n• Chế độ Xe máy / Ô tô áp dụng chuẩn tốc độ Thông tư 38/2024/TT-BGTVT &amp; ngưỡng dung sai +0/+3/+5 km/h.\n• Cài đặt bản đồ nâng cao: Sáng/Tối/Tự động theo giờ, góc nhìn 3D/2D, tự động thu phóng theo tốc độ, cỡ biển báo, giữ sáng màn hình.\n• Tìm 2–3 tuyến đường thay thế OSRM &amp; dẫn đường giọng nói tiếng Việt kèm hướng Bắc/Nam.\n• Đầy đủ 24 biển báo QCVN 41, camera phạt nguội, quét OSM Overpass, tự báo điểm cá nhân &amp; sao lưu JSON.\n• La bàn xoay 360° &amp; chế độ bong bóng PiP tiện lợi.</string>
+    <string name="about_dialog_body">Ứng dụng bản đồ chỉ đường mượt mà 60fps &amp; cảnh báo giao thông Việt Nam kết hợp dữ liệu OpenStreetMap + Google.\n\nĐiểm mới ở Ver 2.1:\n• Điều hướng nội suy 60fps mượt mà, chế độ bản đồ 3D nghiêng, khóa mức thu phóng và tự đổi lộ trình linh động.\n• Ô biển báo cảnh báo nổi trực quan trên màn hình khi tiến vào khu vực cảnh báo.\n• Đầy đủ 30 biển báo QCVN 41: camera phạt nguội, khu đông dân cư (R.420/R.421), đường 1 chiều (I.407a), đường 2 chiều (W.204), đường cấm, cấm ô tô/xe máy/xe tải, cấm dừng, cấm đỗ.\n• Chế độ Xe máy / Ô tô áp dụng chuẩn tốc độ Thông tư 38/2024/TT-BGTVT, quét OSM Overpass, tự báo điểm cá nhân &amp; sao lưu JSON.\n• La bàn xoay 360° &amp; chế độ bong bóng PiP tiện lợi.</string>
     <string name="splash_subtitle">Dẫn đường &amp; Cảnh báo giao thông QCVN 41</string>
 
     <!-- Compass & 8 Cardinal Directions -->
@@ -331,4 +337,9 @@
     <string name="tts_wrong_way_rerouting">Bạn đã đi lệch hướng, đang chọn lộ trình mới theo hướng hiện tại</string>
     <string name="toast_reroute_switched_alt">Đã chuyển linh động sang tuyến đường mới</string>
     <string name="toast_reroute_flexible_updated">Đã cập nhật lộ trình mới theo hướng đi hiện tại</string>
+
+    <!-- On-Screen Floating Alert Sign Box -->
+    <string name="alert_sign_box_header">BIỂN CẢNH BÁO</string>
+    <string name="alert_sign_box_distance_m">%1$d m</string>
+    <string name="alert_sign_box_cd">Ô biển cảnh báo phía trước: %1$s cách %2$d mét. Chạm để xem chi tiết.</string>
 </resources>

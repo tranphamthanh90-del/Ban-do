@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -31,6 +32,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -79,10 +81,12 @@ import org.osmdroid.views.overlay.Polygon
 import org.osmdroid.views.overlay.Polyline
 import org.osmdroid.views.overlay.TilesOverlay
 import org.osmdroid.views.overlay.gestures.RotationGestureOverlay
+import kotlinx.coroutines.isActive
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -315,6 +319,48 @@ fun OsmNavigationMap(
         }
     }
 
+    val smoothNav = remember {
+        SmoothNavState(
+            initialLat = telemetry.coordinate.lat,
+            initialLng = telemetry.coordinate.lng,
+            initialVehicleBearing = telemetry.bearing,
+            initialMapBearing = mapBearingDegrees
+        )
+    }
+    val overlayCache = remember { OverlayRenderCache() }
+    val pinCache = remember(context) { mutableMapOf<String, Drawable>() }
+    val bubbleCache = remember(context) { mutableMapOf<String, Drawable>() }
+    val vehicleBeamDrawable = remember(context) { createVehiclePuckDrawable(context, includeBeam = true) }
+    val vehiclePuckOnlyDrawable = remember(context) { createVehiclePuckDrawable(context, includeBeam = false) }
+    val destinationDrawable = remember(context) { createDestinationPinDrawable(context) }
+
+    val vehicleMarker = remember(mapView) {
+        Marker(mapView).apply {
+            position = GeoPoint(telemetry.coordinate.lat, telemetry.coordinate.lng)
+            setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+            icon = if (showCompassBeam) vehicleBeamDrawable else vehiclePuckOnlyDrawable
+            isFlat = true
+            rotation = -CardinalDirection.normalizeBearing(telemetry.bearing)
+            setInfoWindow(null)
+        }
+    }
+
+    // Feed latest telemetry & map preference targets into the 60fps interpolator without triggering extra recompositions
+    SideEffect {
+        smoothNav.targetLat = telemetry.coordinate.lat
+        smoothNav.targetLng = telemetry.coordinate.lng
+        smoothNav.targetVehicleBearing = CardinalDirection.normalizeBearing(telemetry.bearing)
+        smoothNav.targetMapBearing = CardinalDirection.normalizeBearing(mapBearingDegrees)
+        smoothNav.targetSpeedKmh = telemetry.speedKmh
+        smoothNav.followVehicle = followVehicle
+        smoothNav.autoZoomBySpeed = autoZoomBySpeed
+        smoothNav.lockMapZoom = lockMapZoom
+        smoothNav.isManualZoomLocked = isManualZoomLocked
+        smoothNav.mapCameraView = mapCameraView
+        smoothNav.lockedZoomLevel = lockedZoomLevel
+        smoothNav.zoomInteractionPauseUntilMs = zoomInteractionPauseUntilMs
+    }
+
     LaunchedEffect(lockMapZoom) {
         if (lockMapZoom) {
             val capturedZoom = mapView.zoomLevelDouble.coerceIn(4.0, 20.0)
@@ -346,10 +392,13 @@ fun OsmNavigationMap(
             mapView.controller.animateTo(
                 GeoPoint(target.coordinate.lat, target.coordinate.lng),
                 target.zoom.toDouble(),
-                550L
+                520L
             )
-            kotlinx.coroutines.delay(600L)
+            kotlinx.coroutines.delay(560L)
         }
+        val settled = mapView.mapCenter
+        smoothNav.cameraLat = settled.latitude
+        smoothNav.cameraLng = settled.longitude
         gestureState.isProgrammaticCameraMove = false
     }
 
@@ -374,6 +423,9 @@ fun OsmNavigationMap(
                 }
                 kotlinx.coroutines.delay(500L)
             }
+            val settled = mapView.mapCenter
+            smoothNav.cameraLat = settled.latitude
+            smoothNav.cameraLng = settled.longitude
             gestureState.isProgrammaticCameraMove = false
         }
     }
@@ -403,60 +455,157 @@ fun OsmNavigationMap(
         gestureState.isProgrammaticCameraMove = false
     }
 
-    // Vehicle follow + Auto-Zoom by speed (respects lockMapZoom & manual zoom interactions)
-    LaunchedEffect(
-        telemetry.coordinate,
-        telemetry.speedKmh,
-        followVehicle,
-        autoZoomBySpeed,
-        mapCameraView,
-        lockMapZoom
-    ) {
-        if (followVehicle &&
-            !gestureState.isUserTouching &&
-            System.currentTimeMillis() >= zoomInteractionPauseUntilMs
-        ) {
-            val targetPoint = if (mapCameraView == MapCameraView.VIEW_3D && telemetry.speedKmh >= 5) {
-                offsetCoordinateAhead(
-                    origin = telemetry.coordinate,
-                    bearingDegrees = telemetry.bearing,
-                    distanceMeters = 75.0
-                )
-            } else {
-                telemetry.coordinate
-            }
-
-            val allowAutoZoom = autoZoomBySpeed && !lockMapZoom && !isManualZoomLocked
-            gestureState.isProgrammaticCameraMove = true
-            if (allowAutoZoom) {
-                val targetZoom = when {
-                    telemetry.speedKmh < 25 -> if (mapCameraView == MapCameraView.VIEW_3D) 17.5 else 16.9
-                    telemetry.speedKmh <= 55 -> if (mapCameraView == MapCameraView.VIEW_3D) 16.8 else 16.3
-                    telemetry.speedKmh <= 80 -> 15.9
-                    else -> 15.1
-                }
-                if (abs(mapView.zoomLevelDouble - targetZoom) > 0.45) {
-                    mapView.controller.animateTo(
-                        GeoPoint(targetPoint.lat, targetPoint.lng),
-                        targetZoom,
-                        480L
-                    )
+    // Dedicated 60fps vsync interpolation loop for silky-smooth vehicle gliding, heading, map rotation & camera follow
+    LaunchedEffect(mapView) {
+        var lastFrameNanos = 0L
+        while (isActive) {
+            withFrameNanos { frameNanos ->
+                val dt = if (lastFrameNanos == 0L) {
+                    0.016
                 } else {
-                    mapView.controller.animateTo(GeoPoint(targetPoint.lat, targetPoint.lng))
+                    ((frameNanos - lastFrameNanos) / 1_000_000_000.0).coerceIn(0.001, 0.064)
                 }
-            } else {
-                // Keep locked / chosen zoom level 100% fixed while live navigation smoothly follows vehicle
-                mapView.controller.setCenter(GeoPoint(targetPoint.lat, targetPoint.lng))
+                lastFrameNanos = frameNanos
+
+                var needsRedraw = false
+
+                // 1. Interpolate vehicle marker position at 60fps (snap on large teleport > ~280m)
+                val dLat = smoothNav.targetLat - smoothNav.displayLat
+                val dLng = smoothNav.targetLng - smoothNav.displayLng
+                if (abs(dLat) > 0.0025 || abs(dLng) > 0.0025) {
+                    smoothNav.displayLat = smoothNav.targetLat
+                    smoothNav.displayLng = smoothNav.targetLng
+                    needsRedraw = true
+                } else if (abs(dLat) > 1e-7 || abs(dLng) > 1e-7) {
+                    val posAlpha = 1.0 - exp(-6.8 * dt)
+                    smoothNav.displayLat += dLat * posAlpha
+                    smoothNav.displayLng += dLng * posAlpha
+                    needsRedraw = true
+                }
+
+                // 2. Interpolate vehicle heading along shortest circular arc
+                val headingDelta = shortestAngleDeltaDegrees(
+                    smoothNav.targetVehicleBearing,
+                    smoothNav.displayVehicleBearing
+                )
+                if (abs(headingDelta) > 0.08f) {
+                    val headingAlpha = (1.0 - exp(-9.2 * dt)).toFloat()
+                    smoothNav.displayVehicleBearing = CardinalDirection.normalizeBearing(
+                        smoothNav.displayVehicleBearing + headingDelta * headingAlpha
+                    )
+                    needsRedraw = true
+                }
+
+                if (needsRedraw) {
+                    vehicleMarker.position = GeoPoint(smoothNav.displayLat, smoothNav.displayLng)
+                    vehicleMarker.rotation = -smoothNav.displayVehicleBearing
+                }
+
+                // 3. Smooth map bearing rotation (strictly paused while user touches or pinches)
+                if (!gestureState.isUserTouching && !gestureState.isPinchZooming) {
+                    val bearingDelta = shortestAngleDeltaDegrees(
+                        smoothNav.targetMapBearing,
+                        smoothNav.displayMapBearing
+                    )
+                    if (abs(bearingDelta) > 0.08f) {
+                        val bearingAlpha = (1.0 - exp(-7.5 * dt)).toFloat()
+                        smoothNav.displayMapBearing = CardinalDirection.normalizeBearing(
+                            smoothNav.displayMapBearing + bearingDelta * bearingAlpha
+                        )
+                        mapView.setMapOrientation(-smoothNav.displayMapBearing)
+                        needsRedraw = true
+                    } else {
+                        val expectedOrientation = -smoothNav.displayMapBearing
+                        val orientDiff = abs(
+                            shortestAngleDeltaDegrees(expectedOrientation, mapView.mapOrientation)
+                        )
+                        if (orientDiff > 0.5f) {
+                            mapView.setMapOrientation(expectedOrientation)
+                            needsRedraw = true
+                        }
+                    }
+                } else {
+                    smoothNav.displayMapBearing = CardinalDirection.normalizeBearing(-mapView.mapOrientation)
+                }
+
+                // 4. Smooth camera follow + continuous speed-adaptive auto-zoom
+                val nowMs = System.currentTimeMillis()
+                val canDriveCamera = !gestureState.isUserTouching &&
+                    !gestureState.isPinchZooming &&
+                    !gestureState.isProgrammaticCameraMove &&
+                    nowMs >= smoothNav.zoomInteractionPauseUntilMs
+
+                if (canDriveCamera && smoothNav.followVehicle) {
+                    val lookAheadMeters = if (smoothNav.mapCameraView == MapCameraView.VIEW_3D && smoothNav.targetSpeedKmh >= 5) {
+                        ((smoothNav.targetSpeedKmh / 45.0).coerceIn(0.35, 1.0)) * 78.0
+                    } else {
+                        0.0
+                    }
+                    val lookTarget = if (lookAheadMeters > 1.0) {
+                        offsetCoordinateAhead(
+                            origin = GeoCoordinate(smoothNav.displayLat, smoothNav.displayLng),
+                            bearingDegrees = smoothNav.displayVehicleBearing,
+                            distanceMeters = lookAheadMeters
+                        )
+                    } else {
+                        GeoCoordinate(smoothNav.displayLat, smoothNav.displayLng)
+                    }
+
+                    val cLatDiff = lookTarget.lat - smoothNav.cameraLat
+                    val cLngDiff = lookTarget.lng - smoothNav.cameraLng
+                    if (abs(cLatDiff) > 0.0025 || abs(cLngDiff) > 0.0025) {
+                        smoothNav.cameraLat = lookTarget.lat
+                        smoothNav.cameraLng = lookTarget.lng
+                        gestureState.isProgrammaticCameraMove = true
+                        mapView.controller.setCenter(GeoPoint(smoothNav.cameraLat, smoothNav.cameraLng))
+                        gestureState.isProgrammaticCameraMove = false
+                        needsRedraw = true
+                    } else if (abs(cLatDiff) > 1e-7 || abs(cLngDiff) > 1e-7) {
+                        val camAlpha = 1.0 - exp(-6.2 * dt)
+                        smoothNav.cameraLat += cLatDiff * camAlpha
+                        smoothNav.cameraLng += cLngDiff * camAlpha
+                        gestureState.isProgrammaticCameraMove = true
+                        mapView.controller.setCenter(GeoPoint(smoothNav.cameraLat, smoothNav.cameraLng))
+                        gestureState.isProgrammaticCameraMove = false
+                        needsRedraw = true
+                    }
+
+                    if (smoothNav.lockMapZoom) {
+                        if (abs(mapView.zoomLevelDouble - smoothNav.lockedZoomLevel) > 0.05) {
+                            gestureState.isProgrammaticCameraMove = true
+                            mapView.controller.setZoom(smoothNav.lockedZoomLevel)
+                            gestureState.isProgrammaticCameraMove = false
+                            needsRedraw = true
+                        }
+                    } else if (smoothNav.autoZoomBySpeed && !smoothNav.isManualZoomLocked) {
+                        val targetZoom = when {
+                            smoothNav.targetSpeedKmh < 25 -> if (smoothNav.mapCameraView == MapCameraView.VIEW_3D) 17.5 else 16.9
+                            smoothNav.targetSpeedKmh <= 55 -> if (smoothNav.mapCameraView == MapCameraView.VIEW_3D) 16.8 else 16.3
+                            smoothNav.targetSpeedKmh <= 80 -> 15.9
+                            else -> 15.1
+                        }
+                        val zoomDiff = targetZoom - mapView.zoomLevelDouble
+                        if (abs(zoomDiff) > 0.008) {
+                            val zoomAlpha = 1.0 - exp(-2.4 * dt)
+                            val nextZoom = mapView.zoomLevelDouble + zoomDiff * zoomAlpha
+                            gestureState.isProgrammaticCameraMove = true
+                            mapView.controller.setZoom(nextZoom)
+                            gestureState.isProgrammaticCameraMove = false
+                            needsRedraw = true
+                        }
+                    }
+                } else if (!gestureState.isProgrammaticCameraMove) {
+                    val center = mapView.mapCenter
+                    smoothNav.cameraLat = center.latitude
+                    smoothNav.cameraLng = center.longitude
+                }
+
+                if (needsRedraw) {
+                    mapView.invalidate()
+                }
             }
-            gestureState.isProgrammaticCameraMove = false
         }
     }
-
-    val pinCache = remember(context) { mutableMapOf<String, Drawable>() }
-    val bubbleCache = remember(context) { mutableMapOf<String, Drawable>() }
-    val vehicleBeamDrawable = remember(context) { createVehiclePuckDrawable(context, includeBeam = true) }
-    val vehiclePuckOnlyDrawable = remember(context) { createVehiclePuckDrawable(context, includeBeam = false) }
-    val destinationDrawable = remember(context) { createDestinationPinDrawable(context) }
 
     val is3dActive = mapCameraView == MapCameraView.VIEW_3D
     val animatedTiltDeg by animateFloatAsState(
@@ -475,6 +624,37 @@ fun OsmNavigationMap(
         label = "map_3d_scale_y"
     )
 
+    val declutterActive = autoDeclutterLowZoom && liveZoomLevel < 13.8
+    val staticOverlayKey = remember(
+        alertPoints,
+        alternativeRoutes,
+        selectedRouteIndex,
+        navigationPhase,
+        pinnedDestination,
+        pinnedDestinationName,
+        radiusMultiplier,
+        vehicleProfile,
+        signMarkerSize,
+        show3dBuildingsLayer,
+        mapCameraView,
+        declutterActive
+    ) {
+        StaticOverlayKey(
+            alertPoints = alertPoints,
+            alternativeRoutes = alternativeRoutes,
+            selectedRouteIndex = selectedRouteIndex,
+            navigationPhase = navigationPhase,
+            pinnedDestination = pinnedDestination,
+            pinnedDestinationName = pinnedDestinationName,
+            radiusMultiplier = radiusMultiplier,
+            vehicleProfile = vehicleProfile,
+            signMarkerSize = signMarkerSize,
+            show3dBuildingsLayer = show3dBuildingsLayer,
+            mapCameraView = mapCameraView,
+            declutterActive = declutterActive
+        )
+    }
+
     Box(modifier = modifier.fillMaxSize().clipToBounds()) {
         AndroidView(
             factory = { mapView },
@@ -488,274 +668,276 @@ fun OsmNavigationMap(
                     transformOrigin = TransformOrigin(0.5f, 0.74f)
                 },
             update = { view ->
+                var changed = false
+
                 if (appliedDataSource != mapDataSource) {
                     view.setTileSource(tileSourceFor(mapDataSource))
                     appliedDataSource = mapDataSource
+                    changed = true
                 }
 
                 // Never invert satellite imagery; invert road maps cleanly when dark mode is active
                 val shouldInvert = darkMapEnabled && mapDataSource != MapDataSource.GOOGLE_SATELLITE_OSM
-                view.overlayManager.tilesOverlay.setColorFilter(
-                    if (shouldInvert) TilesOverlay.INVERT_COLORS else null
-                )
-
-            // Enforce locked zoom level defensively on every frame when lockMapZoom is enabled
-            if (lockMapZoom) {
-                if (view.minZoomLevel != lockedZoomLevel) view.minZoomLevel = lockedZoomLevel
-                if (view.maxZoomLevel != lockedZoomLevel) view.maxZoomLevel = lockedZoomLevel
-                if (abs(view.zoomLevelDouble - lockedZoomLevel) > 0.05) {
-                    gestureState.isProgrammaticCameraMove = true
-                    view.controller.setZoom(lockedZoomLevel)
-                    gestureState.isProgrammaticCameraMove = false
-                }
-            }
-
-            // Keep map orientation strictly fixed while user is touching or pinching to zoom
-            if (!gestureState.isUserTouching && !gestureState.isPinchZooming) {
-                val targetOrientation = -CardinalDirection.normalizeBearing(mapBearingDegrees)
-                val currentOrientation = view.mapOrientation
-                val angleDiff = abs(((targetOrientation - currentOrientation + 540f) % 360f) - 180f)
-                if (angleDiff > 0.5f) {
-                    view.setMapOrientation(targetOrientation)
-                }
-            }
-
-            view.overlays.clear()
-            view.overlays.add(mapEventsOverlay)
-            view.overlays.add(rotationGestureOverlay)
-
-            val activeRoute = alternativeRoutes.getOrNull(selectedRouteIndex)
-            val corridorIds = activeRoute?.corridorAlertIds.orEmpty()
-            val hasRoute = activeRoute != null
-            val isRoutePreview = navigationPhase == NavigationPhase.ROUTE_PREVIEW
-
-            // Auto-declutter secondary signs at low zoom (< 13.8) when enabled
-            val displayedPoints = if (autoDeclutterLowZoom && liveZoomLevel < 13.8) {
-                alertPoints.filter { point ->
-                    point.type.group == AlertFilterGroup.CAMERA ||
-                        point.id in corridorIds ||
-                        point.type.isHighPriorityDanger
-                }
-            } else {
-                alertPoints
-            }
-
-            // 1. Alert radius rings
-            displayedPoints.forEach { point ->
-                val onCorridor = point.id in corridorIds
-                val alphaFill = when {
-                    !hasRoute -> 34
-                    onCorridor -> 56
-                    else -> 14
-                }
-                val alphaStroke = when {
-                    !hasRoute -> 165
-                    onCorridor -> 235
-                    else -> 70
-                }
-                val (r, g, b) = alertGroupRgb(point.type.group)
-
-                val circle = Polygon(view).apply {
-                    points = Polygon.pointsAsCircle(
-                        GeoPoint(point.lat, point.lng),
-                        (point.alertRadiusMeters * radiusMultiplier).toDouble()
+                if (overlayCache.lastInverted != shouldInvert) {
+                    view.overlayManager.tilesOverlay.setColorFilter(
+                        if (shouldInvert) TilesOverlay.INVERT_COLORS else null
                     )
-                    fillPaint.color = AndroidColor.argb(alphaFill, r, g, b)
-                    outlinePaint.color = AndroidColor.argb(alphaStroke, r, g, b)
-                    outlinePaint.strokeWidth = if (onCorridor) 5f else 2.6f
+                    overlayCache.lastInverted = shouldInvert
+                    changed = true
                 }
-                view.overlays.add(circle)
-            }
 
-            // 2. Layered OSRM Routes
-            if (isRoutePreview && alternativeRoutes.size > 1) {
-                alternativeRoutes.forEachIndexed { idx, route ->
-                    if (idx != selectedRouteIndex && route.polylinePoints.size >= 2) {
-                        val geoPts = route.polylinePoints.map { GeoPoint(it.lat, it.lng) }
-                        val altCasing = Polyline(view).apply {
+                if (overlayCache.lastShowCompassBeam != showCompassBeam) {
+                    vehicleMarker.icon = if (showCompassBeam) vehicleBeamDrawable else vehiclePuckOnlyDrawable
+                    overlayCache.lastShowCompassBeam = showCompassBeam
+                    changed = true
+                }
+
+                // Enforce locked zoom level defensively when lockMapZoom is enabled
+                if (lockMapZoom) {
+                    if (view.minZoomLevel != lockedZoomLevel) view.minZoomLevel = lockedZoomLevel
+                    if (view.maxZoomLevel != lockedZoomLevel) view.maxZoomLevel = lockedZoomLevel
+                    if (abs(view.zoomLevelDouble - lockedZoomLevel) > 0.05) {
+                        gestureState.isProgrammaticCameraMove = true
+                        view.controller.setZoom(lockedZoomLevel)
+                        gestureState.isProgrammaticCameraMove = false
+                        changed = true
+                    }
+                }
+
+                // Rebuild static overlays ONLY when routes, points, or display settings actually change (NEVER on GPS/compass ticks!)
+                if (overlayCache.lastStaticKey != staticOverlayKey) {
+                    overlayCache.lastStaticKey = staticOverlayKey
+                    view.overlays.clear()
+                    view.overlays.add(mapEventsOverlay)
+                    view.overlays.add(rotationGestureOverlay)
+
+                    val activeRoute = alternativeRoutes.getOrNull(selectedRouteIndex)
+                    val corridorIds = activeRoute?.corridorAlertIds.orEmpty()
+                    val hasRoute = activeRoute != null
+                    val isRoutePreview = navigationPhase == NavigationPhase.ROUTE_PREVIEW
+
+                    // Auto-declutter secondary signs at low zoom (< 13.8) when enabled
+                    val displayedPoints = if (declutterActive) {
+                        alertPoints.filter { point ->
+                            point.type.group == AlertFilterGroup.CAMERA ||
+                                point.id in corridorIds ||
+                                point.type.isHighPriorityDanger
+                        }
+                    } else {
+                        alertPoints
+                    }
+
+                    // 1. Alert radius rings
+                    displayedPoints.forEach { point ->
+                        val onCorridor = point.id in corridorIds
+                        val alphaFill = when {
+                            !hasRoute -> 34
+                            onCorridor -> 56
+                            else -> 14
+                        }
+                        val alphaStroke = when {
+                            !hasRoute -> 165
+                            onCorridor -> 235
+                            else -> 70
+                        }
+                        val (r, g, b) = alertGroupRgb(point.type.group)
+
+                        val circle = Polygon(view).apply {
+                            points = Polygon.pointsAsCircle(
+                                GeoPoint(point.lat, point.lng),
+                                (point.alertRadiusMeters * radiusMultiplier).toDouble()
+                            )
+                            fillPaint.color = AndroidColor.argb(alphaFill, r, g, b)
+                            outlinePaint.color = AndroidColor.argb(alphaStroke, r, g, b)
+                            outlinePaint.strokeWidth = if (onCorridor) 5f else 2.6f
+                        }
+                        view.overlays.add(circle)
+                    }
+
+                    // 2. Layered OSRM Routes
+                    if (isRoutePreview && alternativeRoutes.size > 1) {
+                        alternativeRoutes.forEachIndexed { idx, route ->
+                            if (idx != selectedRouteIndex && route.polylinePoints.size >= 2) {
+                                val geoPts = route.polylinePoints.map { GeoPoint(it.lat, it.lng) }
+                                val altCasing = Polyline(view).apply {
+                                    setPoints(geoPts)
+                                    outlinePaint.color = AndroidColor.argb(200, 15, 23, 42)
+                                    outlinePaint.strokeWidth = 15f
+                                    outlinePaint.strokeCap = Paint.Cap.ROUND
+                                    outlinePaint.strokeJoin = Paint.Join.ROUND
+                                }
+                                val altLine = Polyline(view).apply {
+                                    setPoints(geoPts)
+                                    outlinePaint.color = AndroidColor.parseColor("#64748B")
+                                    outlinePaint.strokeWidth = 10f
+                                    outlinePaint.strokeCap = Paint.Cap.ROUND
+                                    outlinePaint.strokeJoin = Paint.Join.ROUND
+                                }
+                                val touchHitLine = Polyline(view).apply {
+                                    setPoints(geoPts)
+                                    outlinePaint.color = AndroidColor.TRANSPARENT
+                                    outlinePaint.strokeWidth = 44f
+                                    outlinePaint.strokeCap = Paint.Cap.ROUND
+                                    outlinePaint.strokeJoin = Paint.Join.ROUND
+                                    setOnClickListener { _, _, _ ->
+                                        currentOnSelectRoute.value(idx)
+                                        true
+                                    }
+                                }
+                                view.overlays.add(altCasing)
+                                view.overlays.add(altLine)
+                                view.overlays.add(touchHitLine)
+                            }
+                        }
+                    }
+
+                    if (activeRoute != null && activeRoute.polylinePoints.size >= 2) {
+                        val geoPts = activeRoute.polylinePoints.map { GeoPoint(it.lat, it.lng) }
+
+                        if (show3dBuildingsLayer || mapCameraView == MapCameraView.VIEW_3D) {
+                            val depthShadow = Polyline(view).apply {
+                                setPoints(geoPts)
+                                outlinePaint.color = AndroidColor.argb(if (show3dBuildingsLayer) 110 else 65, 0, 0, 0)
+                                outlinePaint.strokeWidth = if (show3dBuildingsLayer) 32f else 26f
+                                outlinePaint.strokeCap = Paint.Cap.ROUND
+                                outlinePaint.strokeJoin = Paint.Join.ROUND
+                            }
+                            view.overlays.add(depthShadow)
+                        }
+
+                        val routeCasing = Polyline(view).apply {
                             setPoints(geoPts)
-                            outlinePaint.color = AndroidColor.argb(200, 15, 23, 42)
-                            outlinePaint.strokeWidth = 15f
+                            outlinePaint.color = AndroidColor.parseColor("#0D47A1")
+                            outlinePaint.strokeWidth = 22f
                             outlinePaint.strokeCap = Paint.Cap.ROUND
                             outlinePaint.strokeJoin = Paint.Join.ROUND
                         }
-                        val altLine = Polyline(view).apply {
+                        val routePrimary = Polyline(view).apply {
                             setPoints(geoPts)
-                            outlinePaint.color = AndroidColor.parseColor("#64748B")
-                            outlinePaint.strokeWidth = 10f
+                            outlinePaint.color = AndroidColor.parseColor("#1A73E8")
+                            outlinePaint.strokeWidth = 14f
+                            outlinePaint.strokeCap = Paint.Cap.ROUND
+                            outlinePaint.strokeJoin = Paint.Join.ROUND
+                            setOnClickListener { _, _, _ -> true }
+                        }
+                        val routeHighlight = Polyline(view).apply {
+                            setPoints(geoPts)
+                            outlinePaint.color = AndroidColor.argb(150, 41, 182, 246)
+                            outlinePaint.strokeWidth = 5f
                             outlinePaint.strokeCap = Paint.Cap.ROUND
                             outlinePaint.strokeJoin = Paint.Join.ROUND
                         }
-                        val touchHitLine = Polyline(view).apply {
-                            setPoints(geoPts)
-                            outlinePaint.color = AndroidColor.TRANSPARENT
-                            outlinePaint.strokeWidth = 44f
-                            outlinePaint.strokeCap = Paint.Cap.ROUND
-                            outlinePaint.strokeJoin = Paint.Join.ROUND
-                            setOnClickListener { _, _, _ ->
-                                currentOnSelectRoute.value(idx)
+                        view.overlays.add(routeCasing)
+                        view.overlays.add(routePrimary)
+                        view.overlays.add(routeHighlight)
+                    }
+
+                    // 3. QCVN 41 Alert Markers
+                    if (pinCache.size > 180) pinCache.clear()
+                    displayedPoints.forEach { point ->
+                        val onCorridor = point.id in corridorIds
+                        val effectiveLimit = point.speedLimitFor(vehicleProfile)
+                        val cacheKey = "${point.type.name}_${effectiveLimit}_${onCorridor}_${signMarkerSize.name}"
+                        val pinIcon = pinCache.getOrPut(cacheKey) {
+                            QcvnSignRenderer.createMapPinDrawable(
+                                context = context,
+                                type = point.type,
+                                speedLimitKmh = effectiveLimit,
+                                highlighted = onCorridor,
+                                sizeScale = signMarkerSize.scaleFactor
+                            )
+                        }
+
+                        val marker = Marker(view).apply {
+                            position = GeoPoint(point.lat, point.lng)
+                            title = point.type.defaultTitle
+                            snippet = "${point.name} • Tối đa $effectiveLimit km/h"
+                            setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                            icon = pinIcon
+                            alpha = if (hasRoute && !onCorridor) 0.52f else 1f
+                            setOnMarkerClickListener { _, _ ->
+                                currentOnSelectPoint.value(point)
                                 true
                             }
                         }
-                        view.overlays.add(altCasing)
-                        view.overlays.add(altLine)
-                        view.overlays.add(touchHitLine)
-                    }
-                }
-            }
-
-            if (activeRoute != null && activeRoute.polylinePoints.size >= 2) {
-                val geoPts = activeRoute.polylinePoints.map { GeoPoint(it.lat, it.lng) }
-
-                // Optional 3D depth relief shadow beneath the active route when 3D layer is enabled
-                if (show3dBuildingsLayer || mapCameraView == MapCameraView.VIEW_3D) {
-                    val depthShadow = Polyline(view).apply {
-                        setPoints(geoPts)
-                        outlinePaint.color = AndroidColor.argb(if (show3dBuildingsLayer) 110 else 65, 0, 0, 0)
-                        outlinePaint.strokeWidth = if (show3dBuildingsLayer) 32f else 26f
-                        outlinePaint.strokeCap = Paint.Cap.ROUND
-                        outlinePaint.strokeJoin = Paint.Join.ROUND
-                    }
-                    view.overlays.add(depthShadow)
-                }
-
-                val routeCasing = Polyline(view).apply {
-                    setPoints(geoPts)
-                    outlinePaint.color = AndroidColor.parseColor("#0D47A1")
-                    outlinePaint.strokeWidth = 22f
-                    outlinePaint.strokeCap = Paint.Cap.ROUND
-                    outlinePaint.strokeJoin = Paint.Join.ROUND
-                }
-                val routePrimary = Polyline(view).apply {
-                    setPoints(geoPts)
-                    outlinePaint.color = AndroidColor.parseColor("#1A73E8")
-                    outlinePaint.strokeWidth = 14f
-                    outlinePaint.strokeCap = Paint.Cap.ROUND
-                    outlinePaint.strokeJoin = Paint.Join.ROUND
-                    setOnClickListener { _, _, _ -> true }
-                }
-                val routeHighlight = Polyline(view).apply {
-                    setPoints(geoPts)
-                    outlinePaint.color = AndroidColor.argb(150, 41, 182, 246)
-                    outlinePaint.strokeWidth = 5f
-                    outlinePaint.strokeCap = Paint.Cap.ROUND
-                    outlinePaint.strokeJoin = Paint.Join.ROUND
-                }
-                view.overlays.add(routeCasing)
-                view.overlays.add(routePrimary)
-                view.overlays.add(routeHighlight)
-            }
-
-            // 3. QCVN 41 Alert Markers (sized by SignMarkerSize & showing vehicle-specific limit!)
-            if (pinCache.size > 160) pinCache.clear()
-            displayedPoints.forEach { point ->
-                val onCorridor = point.id in corridorIds
-                val effectiveLimit = point.speedLimitFor(vehicleProfile)
-                val cacheKey = "${point.type.name}_${effectiveLimit}_${onCorridor}_${signMarkerSize.name}"
-                val pinIcon = pinCache.getOrPut(cacheKey) {
-                    QcvnSignRenderer.createMapPinDrawable(
-                        context = context,
-                        type = point.type,
-                        speedLimitKmh = effectiveLimit,
-                        highlighted = onCorridor,
-                        sizeScale = signMarkerSize.scaleFactor
-                    )
-                }
-
-                val marker = Marker(view).apply {
-                    position = GeoPoint(point.lat, point.lng)
-                    title = point.type.defaultTitle
-                    snippet = "${point.name} • Tối đa $effectiveLimit km/h"
-                    setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
-                    icon = pinIcon
-                    alpha = if (hasRoute && !onCorridor) 0.52f else 1f
-                    setOnMarkerClickListener { _, _ ->
-                        currentOnSelectPoint.value(point)
-                        true
-                    }
-                }
-                view.overlays.add(marker)
-            }
-
-            // 4. Floating Interactive Route Bubbles (shown only in ROUTE_PREVIEW)
-            if (isRoutePreview && alternativeRoutes.isNotEmpty()) {
-                if (bubbleCache.size > 48) bubbleCache.clear()
-                val fastestSeconds = alternativeRoutes.first().totalDurationSeconds
-
-                val orderedIndices = alternativeRoutes.indices.sortedBy { it == selectedRouteIndex }
-                orderedIndices.forEach { idx ->
-                    val route = alternativeRoutes[idx]
-                    val anchor = findBestBubbleAnchor(idx, alternativeRoutes) ?: return@forEach
-                    val isSelected = idx == selectedRouteIndex
-                    val etaText = OsmNavigationService.formatDuration(context, route.totalDurationSeconds)
-                    val distText = OsmNavigationService.formatDistance(context, route.totalDistanceMeters)
-                    val deltaMin = ((route.totalDurationSeconds - fastestSeconds) / 60.0).roundToInt()
-
-                    val primaryText = if (isSelected) {
-                        "$etaText • $distText"
-                    } else if (deltaMin > 0) {
-                        "+${deltaMin} phút"
-                    } else if (deltaMin < 0) {
-                        "${deltaMin} phút"
-                    } else {
-                        etaText
-                    }
-                    val cameraTag = if (route.corridorCameraCount > 0) {
-                        "CAM ${route.corridorCameraCount}"
-                    } else {
-                        null
-                    }
-                    val cacheKey = "${isSelected}_${primaryText}_${cameraTag}"
-                    val bubbleDrawable = bubbleCache.getOrPut(cacheKey) {
-                        createRouteBubbleDrawable(
-                            context = context,
-                            primaryText = primaryText,
-                            cameraBadgeText = cameraTag,
-                            isSelected = isSelected
-                        )
+                        view.overlays.add(marker)
                     }
 
-                    val bubbleMarker = Marker(view).apply {
-                        position = GeoPoint(anchor.lat, anchor.lng)
-                        setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
-                        icon = bubbleDrawable
-                        setInfoWindow(null)
-                        setOnMarkerClickListener { _, _ ->
-                            currentOnSelectRoute.value(idx)
-                            true
+                    // 4. Floating Interactive Route Bubbles (shown only in ROUTE_PREVIEW)
+                    if (isRoutePreview && alternativeRoutes.isNotEmpty()) {
+                        if (bubbleCache.size > 48) bubbleCache.clear()
+                        val fastestSeconds = alternativeRoutes.first().totalDurationSeconds
+
+                        val orderedIndices = alternativeRoutes.indices.sortedBy { it == selectedRouteIndex }
+                        orderedIndices.forEach { idx ->
+                            val route = alternativeRoutes[idx]
+                            val anchor = findBestBubbleAnchor(idx, alternativeRoutes) ?: return@forEach
+                            val isSelected = idx == selectedRouteIndex
+                            val etaText = OsmNavigationService.formatDuration(context, route.totalDurationSeconds)
+                            val distText = OsmNavigationService.formatDistance(context, route.totalDistanceMeters)
+                            val deltaMin = ((route.totalDurationSeconds - fastestSeconds) / 60.0).roundToInt()
+
+                            val primaryText = if (isSelected) {
+                                "$etaText • $distText"
+                            } else if (deltaMin > 0) {
+                                "+${deltaMin} phút"
+                            } else if (deltaMin < 0) {
+                                "${deltaMin} phút"
+                            } else {
+                                etaText
+                            }
+                            val cameraTag = if (route.corridorCameraCount > 0) {
+                                "CAM ${route.corridorCameraCount}"
+                            } else {
+                                null
+                            }
+                            val cacheKey = "${isSelected}_${primaryText}_${cameraTag}"
+                            val bubbleDrawable = bubbleCache.getOrPut(cacheKey) {
+                                createRouteBubbleDrawable(
+                                    context = context,
+                                    primaryText = primaryText,
+                                    cameraBadgeText = cameraTag,
+                                    isSelected = isSelected
+                                )
+                            }
+
+                            val bubbleMarker = Marker(view).apply {
+                                position = GeoPoint(anchor.lat, anchor.lng)
+                                setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                                icon = bubbleDrawable
+                                setInfoWindow(null)
+                                setOnMarkerClickListener { _, _ ->
+                                    currentOnSelectRoute.value(idx)
+                                    true
+                                }
+                            }
+                            view.overlays.add(bubbleMarker)
                         }
                     }
-                    view.overlays.add(bubbleMarker)
+
+                    // 5. Destination Pin Marker
+                    val destCoord = activeRoute?.destination ?: pinnedDestination
+                    if (destCoord != null) {
+                        val destMarker = Marker(view).apply {
+                            position = GeoPoint(destCoord.lat, destCoord.lng)
+                            title = activeRoute?.destinationName ?: pinnedDestinationName ?: "Điểm đến"
+                            setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                            icon = destinationDrawable
+                            setInfoWindow(null)
+                        }
+                        view.overlays.add(destMarker)
+                    }
+
+                    // 6. Keep persistent smooth-interpolated vehicle marker always on top
+                    view.overlays.add(vehicleMarker)
+                    changed = true
+                }
+
+                if (changed) {
+                    view.invalidate()
                 }
             }
-
-            // 5. Destination Pin Marker
-            val destCoord = activeRoute?.destination ?: pinnedDestination
-            if (destCoord != null) {
-                val destMarker = Marker(view).apply {
-                    position = GeoPoint(destCoord.lat, destCoord.lng)
-                    title = activeRoute?.destinationName ?: pinnedDestinationName ?: "Điểm đến"
-                    setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
-                    icon = destinationDrawable
-                    setInfoWindow(null)
-                }
-                view.overlays.add(destMarker)
-            }
-
-            // 6. Live Vehicle Position Puck (+ optional Blue Directional Heading Beam Cone)
-            val vehicleMarker = Marker(view).apply {
-                position = GeoPoint(telemetry.coordinate.lat, telemetry.coordinate.lng)
-                setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
-                icon = if (showCompassBeam) vehicleBeamDrawable else vehiclePuckOnlyDrawable
-                isFlat = true
-                rotation = -CardinalDirection.normalizeBearing(telemetry.bearing)
-                setInfoWindow(null)
-            }
-            view.overlays.add(vehicleMarker)
-
-            view.invalidate()
-        }
-    )
+        )
 
         // Subtle 3D atmospheric horizon mist along the top edge when 3D perspective is active
         if (animatedTiltDeg > 2f) {
@@ -854,6 +1036,54 @@ private class MapGestureGuardState {
         isPinchZooming = false
         rotationUnlocked = false
     }
+}
+
+private data class StaticOverlayKey(
+    val alertPoints: List<AlertPoint>,
+    val alternativeRoutes: List<NavigationRoute>,
+    val selectedRouteIndex: Int,
+    val navigationPhase: NavigationPhase,
+    val pinnedDestination: GeoCoordinate?,
+    val pinnedDestinationName: String?,
+    val radiusMultiplier: Float,
+    val vehicleProfile: VehicleProfile,
+    val signMarkerSize: SignMarkerSize,
+    val show3dBuildingsLayer: Boolean,
+    val mapCameraView: MapCameraView,
+    val declutterActive: Boolean
+)
+
+private class OverlayRenderCache {
+    var lastStaticKey: StaticOverlayKey? = null
+    var lastInverted: Boolean? = null
+    var lastShowCompassBeam: Boolean? = null
+}
+
+private class SmoothNavState(
+    initialLat: Double,
+    initialLng: Double,
+    initialVehicleBearing: Float,
+    initialMapBearing: Float
+) {
+    var targetLat: Double = initialLat
+    var targetLng: Double = initialLng
+    var targetVehicleBearing: Float = CardinalDirection.normalizeBearing(initialVehicleBearing)
+    var targetMapBearing: Float = CardinalDirection.normalizeBearing(initialMapBearing)
+    var targetSpeedKmh: Int = 0
+    var followVehicle: Boolean = true
+    var autoZoomBySpeed: Boolean = true
+    var lockMapZoom: Boolean = false
+    var isManualZoomLocked: Boolean = false
+    var mapCameraView: MapCameraView = MapCameraView.VIEW_3D
+    var lockedZoomLevel: Double = 16.0
+    var zoomInteractionPauseUntilMs: Long = 0L
+
+    var displayLat: Double = initialLat
+    var displayLng: Double = initialLng
+    var displayVehicleBearing: Float = CardinalDirection.normalizeBearing(initialVehicleBearing)
+    var displayMapBearing: Float = CardinalDirection.normalizeBearing(initialMapBearing)
+    var cameraLat: Double = initialLat
+    var cameraLng: Double = initialLng
 }
 
 private fun shortestAngleDeltaDegrees(current: Float, anchor: Float): Float {

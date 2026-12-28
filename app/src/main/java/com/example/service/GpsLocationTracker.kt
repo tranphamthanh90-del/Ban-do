@@ -43,9 +43,9 @@ class GpsLocationTracker(private val context: Context) {
 
         val request = LocationRequest.Builder(
             Priority.PRIORITY_HIGH_ACCURACY,
-            1500L
+            1000L
         )
-            .setMinUpdateIntervalMillis(1000L)
+            .setMinUpdateIntervalMillis(500L)
             .build()
 
         val callback = object : LocationCallback() {

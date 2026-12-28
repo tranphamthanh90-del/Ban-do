@@ -25,6 +25,7 @@ import com.example.ui.components.AlertSettingsBottomSheet
 import com.example.ui.components.AppSplashOverlay
 import com.example.ui.components.CockpitActionRail
 import com.example.ui.components.DestinationSearchBar
+import com.example.ui.components.FloatingAlertSignCard
 import com.example.ui.components.GmapCoordinateInputDialog
 import com.example.ui.components.GoogleMapsCompassButton
 import com.example.ui.components.HeadingDirectionBadge
@@ -177,21 +178,46 @@ fun TrafficAlertScreen(
             if (!isInPipMode && uiState.searchSuggestions.isEmpty()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                    verticalAlignment = Alignment.CenterVertically
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top
                 ) {
-                    MapLayerToggleButton(
-                        dataSource = uiState.preferences.mapDataSource,
-                        onClick = { viewModel.cycleMapDataSource() }
+                    FloatingAlertSignCard(
+                        nearbyAlerts = uiState.nearbyAlerts,
+                        vehicleProfile = uiState.vehicleProfile,
+                        isOverspeeding = uiState.isOverspeeding,
+                        isInPipMode = false,
+                        onSelectAlert = { point -> viewModel.selectAlertPoint(point) }
                     )
-                    Map3dToggleButton(
-                        cameraView = uiState.preferences.mapCameraView,
-                        onClick = { viewModel.toggleMap3dView() }
-                    )
-                    GoogleMapsCompassButton(
-                        mapBearingDegrees = uiState.mapBearingDegrees,
-                        orientationMode = uiState.orientationMode,
-                        onClick = { viewModel.toggleCompassMode() }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        MapLayerToggleButton(
+                            dataSource = uiState.preferences.mapDataSource,
+                            onClick = { viewModel.cycleMapDataSource() }
+                        )
+                        Map3dToggleButton(
+                            cameraView = uiState.preferences.mapCameraView,
+                            onClick = { viewModel.toggleMap3dView() }
+                        )
+                        GoogleMapsCompassButton(
+                            mapBearingDegrees = uiState.mapBearingDegrees,
+                            orientationMode = uiState.orientationMode,
+                            onClick = { viewModel.toggleCompassMode() }
+                        )
+                    }
+                }
+            } else if (isInPipMode && uiState.nearbyAlerts.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Start
+                ) {
+                    FloatingAlertSignCard(
+                        nearbyAlerts = uiState.nearbyAlerts,
+                        vehicleProfile = uiState.vehicleProfile,
+                        isOverspeeding = uiState.isOverspeeding,
+                        isInPipMode = true,
+                        onSelectAlert = { point -> viewModel.selectAlertPoint(point) }
                     )
                 }
             }

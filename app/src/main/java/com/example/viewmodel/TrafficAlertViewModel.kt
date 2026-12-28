@@ -57,6 +57,7 @@ data class TrafficAlertUiState(
     ),
     val currentSpeedLimitKmh: Int = TrafficAlertViewModel.DEFAULT_SPEED_LIMIT_KMH,
     val activeAlert: ActiveAlert? = null,
+    val nearbyAlerts: List<ActiveAlert> = emptyList(),
     val isOverspeeding: Boolean = false,
     // 3 Alert Data Sources
     val defaultAlertPoints: List<AlertPoint> = AlertPointsRepository.points,
@@ -1038,7 +1039,7 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         activeStepIndex = 0
         spokenStepThresholds.clear()
 
-        val smoothTrack = resamplePolyline(route.polylinePoints, stepMeters = 22.0)
+        val smoothTrack = resamplePolyline(route.polylinePoints, stepMeters = 10.0)
         if (smoothTrack.size < 2) return
 
         _uiState.update {
@@ -1074,10 +1075,10 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
                 val next = smoothTrack[min(idx + 1, smoothTrack.lastIndex)]
                 val bearing = CardinalDirection.computeBearing(current, next)
 
-                val phaseMod = idx % 24
+                val phaseMod = idx % 48
                 val speedKmh = when {
-                    idx >= smoothTrack.lastIndex - 3 -> 20
-                    phaseMod in 9..13 -> 56
+                    idx >= smoothTrack.lastIndex - 5 -> 20
+                    phaseMod in 18..26 -> 56
                     else -> 44 + (idx % 5)
                 }
 
@@ -1091,7 +1092,7 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
                 evaluateTelemetry(telemetry, emitVoice = true)
 
                 idx++
-                delay(420L)
+                delay(220L)
             }
 
             if (isActive) {
@@ -1140,34 +1141,44 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
             else -> 600f
         }
 
-        var nearestPoint: AlertPoint? = null
-        var minWeightedDist = Float.MAX_VALUE
-        var actualMinDist = Float.MAX_VALUE
-        var nearestRadius = 300f
+        data class ScoredAlert(
+            val alert: ActiveAlert,
+            val weightedDist: Float
+        )
+
+        val matchedAlerts = mutableListOf<ScoredAlert>()
 
         for (point in state.visibleAlertPoints) {
             val dist = distanceMeters(telemetry.coordinate, point.coordinate)
             val dynamicRadius = max(point.alertRadiusMeters * 0.7f, speedAdaptiveBaseMeters) * radiusMultiplier
             if (dist <= dynamicRadius) {
                 val isCorridor = point.id in corridorIds
-                val weightedDist = if (isCorridor) dist * 0.65f else dist
-                if (weightedDist < minWeightedDist) {
-                    minWeightedDist = weightedDist
-                    actualMinDist = dist
-                    nearestPoint = point
-                    nearestRadius = dynamicRadius
+                var weightedDist = if (isCorridor) dist * 0.65f else dist
+                if (point.type.isHighPriorityDanger) {
+                    weightedDist *= 0.85f
                 }
+                matchedAlerts.add(
+                    ScoredAlert(
+                        alert = ActiveAlert(
+                            point = point,
+                            distanceMeters = dist.toInt(),
+                            effectiveRadiusMeters = dynamicRadius,
+                            isOnRouteCorridor = isCorridor
+                        ),
+                        weightedDist = weightedDist
+                    )
+                )
             }
         }
 
-        val activeAlert = nearestPoint?.let {
-            ActiveAlert(
-                point = it,
-                distanceMeters = actualMinDist.toInt(),
-                effectiveRadiusMeters = nearestRadius,
-                isOnRouteCorridor = it.id in corridorIds
-            )
-        }
+        val nearbyAlerts = matchedAlerts
+            .sortedBy { it.weightedDist }
+            .distinctBy { it.alert.point.type }
+            .take(3)
+            .map { it.alert }
+
+        val activeAlert = nearbyAlerts.firstOrNull()
+        val nearestPoint = activeAlert?.point
 
         val activeVehicle = state.preferences.vehicleProfile
         val newSpeedLimit = when {
@@ -1351,6 +1362,7 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
                 mapBearingDegrees = updatedMapBearing,
                 currentSpeedLimitKmh = newSpeedLimit,
                 activeAlert = activeAlert,
+                nearbyAlerts = nearbyAlerts,
                 isOverspeeding = overspeeding,
                 navigationPhase = updatedPhase,
                 activeTurnInstruction = turnInstruction,

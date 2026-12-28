@@ -232,6 +232,49 @@ enum class AlertType(
         defaultTitle = "Cấm xe máy / ô tô theo giờ",
         descriptionVi = "Đường hạn chế xe máy hoặc ô tô vào khung giờ cao điểm"
     ),
+    ROAD_PROHIBITED(
+        group = AlertFilterGroup.PROHIBITION,
+        qcvnCode = "P.101",
+        titleRes = R.string.alert_type_road_prohibited,
+        defaultTitle = "Đường cấm",
+        descriptionVi = "Biển P.101 — cấm tất cả các loại phương tiện đi vào theo cả hai hướng",
+        isHighPriorityDanger = true
+    ),
+    NO_CAR(
+        group = AlertFilterGroup.PROHIBITION,
+        qcvnCode = "P.103a",
+        titleRes = R.string.alert_type_no_car,
+        defaultTitle = "Cấm ô tô",
+        descriptionVi = "Biển P.103a — cấm các loại xe cơ giới kể cả mô tô 3 bánh có thùng đi qua"
+    ),
+    NO_MOTORBIKE(
+        group = AlertFilterGroup.PROHIBITION,
+        qcvnCode = "P.104",
+        titleRes = R.string.alert_type_no_motorbike,
+        defaultTitle = "Cấm xe mô tô / xe máy",
+        descriptionVi = "Biển P.104 — cấm tất cả các loại xe mô tô, xe gắn máy đi qua"
+    ),
+    NO_TRUCK(
+        group = AlertFilterGroup.PROHIBITION,
+        qcvnCode = "P.106a",
+        titleRes = R.string.alert_type_no_truck,
+        defaultTitle = "Cấm xe tải",
+        descriptionVi = "Biển P.106a — cấm các loại xe ô tô tải có khối lượng chuyên chở lớn"
+    ),
+    ONE_WAY_ROAD(
+        group = AlertFilterGroup.PROHIBITION,
+        qcvnCode = "I.407a",
+        titleRes = R.string.alert_type_one_way_road,
+        defaultTitle = "Đường một chiều",
+        descriptionVi = "Biển I.407a — chỉ dẫn đoạn đường đi một chiều, chú ý không quay đầu ngược chiều"
+    ),
+    TWO_WAY_ROAD(
+        group = AlertFilterGroup.HAZARD_INFRA,
+        qcvnCode = "W.204",
+        titleRes = R.string.alert_type_two_way_road,
+        defaultTitle = "Đường hai chiều",
+        descriptionVi = "Biển W.204 — báo trước sắp đến đoạn đường hai chiều, chú ý xe đi ngược chiều"
+    ),
 
     // 4. Nhóm Đèn đỏ, Nguy hiểm & Hạ tầng
     TRAFFIC_LIGHT(
