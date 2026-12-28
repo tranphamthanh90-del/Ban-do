@@ -46,6 +46,7 @@ import com.example.viewmodel.TrafficAlertViewModel
 fun TrafficAlertScreen(
     uiState: TrafficAlertUiState,
     isInPipMode: Boolean,
+    skipInitialSplash: Boolean = false,
     viewModel: TrafficAlertViewModel,
     onRequestLocationPermission: () -> Unit,
     onEnterPipMode: () -> Unit,
@@ -60,7 +61,7 @@ fun TrafficAlertScreen(
     var showGmapCoordDialog by rememberSaveable { mutableStateOf(false) }
     var showSignLegendSheet by rememberSaveable { mutableStateOf(false) }
     var showAboutDialog by rememberSaveable { mutableStateOf(false) }
-    var showSplashOverlay by rememberSaveable { mutableStateOf(true) }
+    var showSplashOverlay by rememberSaveable { mutableStateOf(!skipInitialSplash) }
 
     val isNavigating = uiState.navigationPhase == NavigationPhase.NAVIGATING ||
         uiState.navigationPhase == NavigationPhase.ARRIVED

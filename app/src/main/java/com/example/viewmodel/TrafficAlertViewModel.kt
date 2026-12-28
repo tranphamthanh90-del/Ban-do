@@ -568,6 +568,55 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
+    fun handleSharedLocationIntent(
+        sharedText: String?,
+        subject: String?,
+        dataUri: String?
+    ) {
+        if (sharedText.isNullOrBlank() && subject.isNullOrBlank() && dataUri.isNullOrBlank()) {
+            return
+        }
+        val context = getApplication<Application>()
+        searchJob?.cancel()
+        gmapResolveJob?.cancel()
+
+        _uiState.update {
+            it.copy(
+                isCalculatingRoute = true,
+                searchSuggestions = emptyList(),
+                hasCompletedEmptySearch = false,
+                selectedPoint = null
+            )
+        }
+        emitToast(context.getString(R.string.toast_receiving_shared_gmap))
+
+        gmapResolveJob = viewModelScope.launch {
+            val result = navigationService.resolveSharedLocation(
+                rawText = sharedText,
+                subjectLabel = subject,
+                dataUri = dataUri,
+                biasCenter = _uiState.value.telemetry.coordinate
+            )
+            result.fold(
+                onSuccess = { place ->
+                    _uiState.update {
+                        it.copy(
+                            searchQuery = place.title,
+                            searchSuggestions = emptyList(),
+                            hasCompletedEmptySearch = false,
+                            selectedPoint = null
+                        )
+                    }
+                    calculateRoutesTo(destination = place.coordinate, destinationName = place.title)
+                },
+                onFailure = {
+                    _uiState.update { it.copy(isCalculatingRoute = false) }
+                    emitToast(context.getString(R.string.toast_shared_gmap_error))
+                }
+            )
+        }
+    }
+
     fun onMapLongPressed(coordinate: GeoCoordinate) {
         val context = getApplication<Application>()
         val fallbackLabel = context.getString(R.string.pinned_destination_default)

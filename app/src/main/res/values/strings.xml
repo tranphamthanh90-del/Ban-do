@@ -294,4 +294,6 @@
     <string name="nav_rerouting_banner">Đi lệch tuyến • Đang tính lại lộ trình mới…</string>
     <string name="tts_off_route_rerouting">Bạn đã đi lệch tuyến, đang tính lại lộ trình mới</string>
     <string name="toast_reroute_updated">Đã cập nhật lộ trình mới theo hướng đi hiện tại</string>
+    <string name="toast_receiving_shared_gmap">Đang nhận địa điểm chia sẻ từ Google Maps…</string>
+    <string name="toast_shared_gmap_error">Không đọc được địa điểm chia sẻ. Vui lòng kiểm tra mạng hoặc thử lại.</string>
 </resources>

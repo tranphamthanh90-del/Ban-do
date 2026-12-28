@@ -133,20 +133,77 @@ class OsmNavigationService {
     }
 
     /**
+     * Resolves data received from Android Share Sheet (Google Maps Share -> Map Cảnh Báo)
+     * or geo:/https: VIEW intents into an exact PlaceSuggestion.
+     */
+    suspend fun resolveSharedLocation(
+        rawText: String?,
+        subjectLabel: String?,
+        dataUri: String?,
+        biasCenter: GeoCoordinate
+    ): Result<PlaceSuggestion> = withContext(Dispatchers.IO) {
+        val combined = listOfNotNull(
+            dataUri?.trim()?.takeIf { it.isNotEmpty() },
+            rawText?.trim()?.takeIf { it.isNotEmpty() }
+        ).joinToString("\n").trim()
+
+        if (combined.isEmpty() && subjectLabel.isNullOrBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Empty shared location"))
+        }
+
+        // Extract a friendly place title from EXTRA_SUBJECT, geo:(Label), or the non-URL text line
+        val friendlyLabel = extractSharedLabel(
+            subjectLabel = subjectLabel,
+            rawText = rawText,
+            dataUri = dataUri
+        )
+
+        // 1. Try direct coordinates, geo: URI, full Google Maps URL, or short link redirect
+        val coordResult = resolveCoordinateOrGmapLink(combined, preferredTitle = friendlyLabel)
+        if (coordResult.isSuccess) {
+            return@withContext coordResult
+        }
+
+        // 2. Fallback: geocode geo:?q=<address>, friendlyLabel, or cleaned shared address text
+        val geoQuery = dataUri?.let { extractGeoQueryText(it) }
+        val textWithoutUrls = combined.replace(URL_REGEX, " ").trim()
+        val searchCandidates = listOfNotNull(
+            geoQuery?.takeIf { it.length >= 2 },
+            friendlyLabel?.takeIf { it.length >= 2 },
+            textWithoutUrls.takeIf { it.length >= 2 }
+        ).distinct()
+
+        for (candidate in searchCandidates) {
+            val found = searchPlaces(candidate, biasCenter).getOrNull()?.firstOrNull()
+            if (found != null) {
+                val finalTitle = friendlyLabel?.takeIf { it.isNotBlank() } ?: found.title
+                return@withContext Result.success(found.copy(title = finalTitle))
+            }
+        }
+
+        Result.failure(IllegalArgumentException("Unable to resolve shared Google Maps location"))
+    }
+
+    /**
      * Resolves Google Maps coordinates or share links into an exact PlaceSuggestion:
      * - Decimal: "10.776889, 106.700806" or "10.776889 106.700806"
      * - DMS: "10°46'36.8\"N 106°42'02.9\"E"
+     * - geo: URI: "geo:10.7768,106.7008?q=..."
      * - Full Google Maps URLs: "!3dlat!4dlng", "?q=lat,lng", "/@lat,lng"
      * - Short Google Maps links: "https://maps.app.goo.gl/...", "https://goo.gl/maps/..."
      */
-    suspend fun resolveCoordinateOrGmapLink(rawInput: String): Result<PlaceSuggestion> =
+    suspend fun resolveCoordinateOrGmapLink(
+        rawInput: String,
+        preferredTitle: String? = null
+    ): Result<PlaceSuggestion> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val input = rawInput.trim()
                 if (input.isEmpty()) throw IllegalArgumentException("Empty coordinate input")
 
                 var coordinate = parseDirectCoordinate(input)
-                var extractedPlaceName: String? = extractPlaceNameFromGmapUrl(input)
+                var extractedPlaceName: String? = preferredTitle?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: extractPlaceNameFromGmapUrl(input)
 
                 // Follow HTTP redirects for short links (maps.app.goo.gl / goo.gl/maps / g.co)
                 if (coordinate == null) {
@@ -616,6 +673,9 @@ class OsmNavigationService {
         private const val USER_AGENT = "MapCanhBaoAndroid/2.1 (OpenStreetMap Traffic Alert App)"
 
         private val URL_REGEX = Regex("""https?://[^\s<>"]+""", RegexOption.IGNORE_CASE)
+        private val GEO_URI_REGEX = Regex("""geo:([-+]?\d{1,2}\.\d+)\s*,\s*([-+]?\d{1,3}\.\d+)""", RegexOption.IGNORE_CASE)
+        private val GEO_LABEL_REGEX = Regex("""\(([^)]+)\)""")
+        private val GEO_QUERY_REGEX = Regex("""[?&]q=([^&]+)""", RegexOption.IGNORE_CASE)
         private val GMAP_3D4D_REGEX = Regex("""!3d(-?\d{1,2}\.\d+)!4d(-?\d{1,3}\.\d+)""")
         private val GMAP_QUERY_PARAM_REGEX = Regex(
             """(?:[?&](?:q|query|ll|destination|daddr|center)=)([-+]?\d{1,2}\.\d+)\s*(?:,|%2C)\s*([-+]?\d{1,3}\.\d+)""",
@@ -631,9 +691,58 @@ class OsmNavigationService {
         private val GMAP_PLACE_NAME_REGEX = Regex("""/maps/place/([^/@?]+)""", RegexOption.IGNORE_CASE)
         private val LEADING_HOUSE_NUMBER_REGEX = Regex("""^\s*(?:số\s+)?\d+[A-Za-z]?(?:[/.-]\d+[A-Za-z]?)*\s+""", RegexOption.IGNORE_CASE)
 
+        private fun extractSharedLabel(
+            subjectLabel: String?,
+            rawText: String?,
+            dataUri: String?
+        ): String? {
+            val cleanedSubject = subjectLabel?.trim()
+                ?.takeIf { it.isNotEmpty() && !it.startsWith("http", ignoreCase = true) && parseDirectCoordinate(it) == null }
+            if (cleanedSubject != null) return cleanedSubject
+
+            // Check geo: URI "(Label)" or "?q=Address"
+            if (!dataUri.isNullOrBlank()) {
+                val decoded = runCatching { URLDecoder.decode(dataUri, "UTF-8") }.getOrDefault(dataUri)
+                GEO_LABEL_REGEX.find(decoded)?.groupValues?.getOrNull(1)?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let { return it }
+            }
+
+            // Google Maps Android Share text often puts the place title on the first line before the URL
+            if (!rawText.isNullOrBlank()) {
+                val lines = rawText.lines()
+                    .map { it.trim() }
+                    .filter { line ->
+                        line.isNotEmpty() &&
+                            !line.startsWith("http", ignoreCase = true) &&
+                            !line.startsWith("geo:", ignoreCase = true) &&
+                            parseDirectCoordinate(line) == null
+                    }
+                val candidate = lines.firstOrNull()
+                    ?.removePrefix("Dropped pin")
+                    ?.removePrefix("Ghim đã thả")
+                    ?.trim()
+                if (!candidate.isNullOrEmpty() && candidate.length <= 120) {
+                    return candidate
+                }
+            }
+            return null
+        }
+
+        private fun extractGeoQueryText(uriString: String): String? {
+            val match = GEO_QUERY_REGEX.find(uriString) ?: return null
+            val raw = match.groupValues[1]
+            val decoded = runCatching { URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
+                .replace('+', ' ')
+                .trim()
+            if (decoded.isEmpty() || parseDirectCoordinate(decoded) != null) return null
+            return decoded
+        }
+
         fun looksLikeCoordinateOrGmapLink(text: String): Boolean {
             val lower = text.lowercase(Locale.ROOT)
-            if (lower.contains("maps.app.goo.gl") ||
+            if (lower.startsWith("geo:") ||
+                lower.contains("maps.app.goo.gl") ||
                 lower.contains("goo.gl/maps") ||
                 lower.contains("google.com/maps") ||
                 lower.contains("maps.google.") ||
@@ -662,14 +771,21 @@ class OsmNavigationService {
                 if (isValidLatLng(lat, lng)) return GeoCoordinate(lat!!, lng!!)
             }
 
-            // 3. Google Maps camera/place/search path (/@lat,lng)
+            // 3. Android geo:lat,lng URI
+            GEO_URI_REGEX.find(text)?.let { match ->
+                val lat = match.groupValues[1].toDoubleOrNull()
+                val lng = match.groupValues[2].toDoubleOrNull()
+                if (isValidLatLng(lat, lng)) return GeoCoordinate(lat!!, lng!!)
+            }
+
+            // 4. Google Maps camera/place/search path (/@lat,lng)
             GMAP_AT_REGEX.find(text)?.let { match ->
                 val lat = match.groupValues[1].toDoubleOrNull()
                 val lng = match.groupValues[2].toDoubleOrNull()
                 if (isValidLatLng(lat, lng)) return GeoCoordinate(lat!!, lng!!)
             }
 
-            // 4. DMS format (e.g. 10°46'36.8"N 106°42'02.9"E)
+            // 5. DMS format (e.g. 10°46'36.8"N 106°42'02.9"E)
             DMS_REGEX.find(text)?.let { m ->
                 val latDeg = m.groupValues[1].toDouble() + m.groupValues[2].toDouble() / 60.0 + m.groupValues[3].toDouble() / 3600.0
                 val latSigned = if (m.groupValues[4].equals("S", ignoreCase = true)) -latDeg else latDeg
@@ -678,7 +794,7 @@ class OsmNavigationService {
                 if (isValidLatLng(latSigned, lngSigned)) return GeoCoordinate(latSigned, lngSigned)
             }
 
-            // 5. Plain decimal pair (e.g. "10.776889, 106.700806")
+            // 6. Plain decimal pair (e.g. "10.776889, 106.700806")
             DECIMAL_PAIR_REGEX.find(text)?.let { match ->
                 val lat = match.groupValues[2].toDoubleOrNull()
                 val lng = match.groupValues[3].toDoubleOrNull()

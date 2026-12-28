@@ -2,6 +2,7 @@ package com.example
 
 import android.Manifest
 import android.app.PictureInPictureParams
+import android.content.Intent
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
@@ -32,6 +33,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var compassSensorTracker: CompassSensorTracker
 
     private val isInPipModeState = mutableStateOf(false)
+    private val skipSplashOnShareState = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -44,9 +46,14 @@ class MainActivity : ComponentActivity() {
         isInPipModeState.value =
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
 
+        if (savedInstanceState == null) {
+            handleIncomingShareIntent(intent)
+        }
+
         setContent {
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
             val isInPipMode by isInPipModeState
+            val skipSplashOnShare by skipSplashOnShareState
 
             val permissionLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -168,6 +175,7 @@ class MainActivity : ComponentActivity() {
                 TrafficAlertScreen(
                     uiState = uiState,
                     isInPipMode = isInPipMode,
+                    skipInitialSplash = skipSplashOnShare,
                     viewModel = viewModel,
                     onRequestLocationPermission = {
                         permissionLauncher.launch(
@@ -185,6 +193,45 @@ class MainActivity : ComponentActivity() {
                         importJsonLauncher.launch(arrayOf("application/json", "text/plain"))
                     }
                 )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingShareIntent(intent)
+    }
+
+    private fun handleIncomingShareIntent(incomingIntent: Intent?) {
+        if (incomingIntent == null) return
+        if ((incomingIntent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
+
+        when (incomingIntent.action) {
+            Intent.ACTION_SEND -> {
+                if (incomingIntent.type?.startsWith("text/") == true) {
+                    val sharedText = incomingIntent.getStringExtra(Intent.EXTRA_TEXT)
+                    val subject = incomingIntent.getStringExtra(Intent.EXTRA_SUBJECT)
+                    if (!sharedText.isNullOrBlank() || !subject.isNullOrBlank()) {
+                        skipSplashOnShareState.value = true
+                        viewModel.handleSharedLocationIntent(
+                            sharedText = sharedText,
+                            subject = subject,
+                            dataUri = null
+                        )
+                    }
+                }
+            }
+            Intent.ACTION_VIEW -> {
+                val dataUri = incomingIntent.dataString
+                if (!dataUri.isNullOrBlank()) {
+                    skipSplashOnShareState.value = true
+                    viewModel.handleSharedLocationIntent(
+                        sharedText = null,
+                        subject = null,
+                        dataUri = dataUri
+                    )
+                }
             }
         }
     }
