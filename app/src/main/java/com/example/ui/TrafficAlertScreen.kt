@@ -29,6 +29,8 @@ import com.example.ui.components.GmapCoordinateInputDialog
 import com.example.ui.components.GoogleMapsCompassButton
 import com.example.ui.components.HeadingDirectionBadge
 import com.example.ui.components.LocationPermissionBanner
+import com.example.ui.components.Map3dToggleButton
+import com.example.ui.components.MapLayerToggleButton
 import com.example.ui.components.MapZoomControls
 import com.example.ui.components.QcvnSignLegendBottomSheet
 import com.example.ui.components.ReportAlertPointDialog
@@ -81,6 +83,7 @@ fun TrafficAlertScreen(
             pinnedDestination = uiState.pinnedDestination,
             pinnedDestinationName = uiState.pinnedDestinationName,
             radiusMultiplier = uiState.preferences.radiusMultiplier,
+            mapDataSource = uiState.preferences.mapDataSource,
             darkMapEnabled = uiState.isDarkMapEffective,
             mapCameraView = uiState.preferences.mapCameraView,
             autoZoomBySpeed = uiState.preferences.autoZoomBySpeed,
@@ -174,8 +177,17 @@ fun TrafficAlertScreen(
             if (!isInPipMode && uiState.searchSuggestions.isEmpty()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    MapLayerToggleButton(
+                        dataSource = uiState.preferences.mapDataSource,
+                        onClick = { viewModel.cycleMapDataSource() }
+                    )
+                    Map3dToggleButton(
+                        cameraView = uiState.preferences.mapCameraView,
+                        onClick = { viewModel.toggleMap3dView() }
+                    )
                     GoogleMapsCompassButton(
                         mapBearingDegrees = uiState.mapBearingDegrees,
                         orientationMode = uiState.orientationMode,
@@ -346,6 +358,7 @@ fun TrafficAlertScreen(
             onAutoPipChanged = { viewModel.setAutoPipEnabled(it) },
             onRadiusMultiplierChanged = { viewModel.setRadiusMultiplier(it) },
             onToggleAlertGroup = { viewModel.toggleAlertGroup(it) },
+            onMapDataSourceChanged = { viewModel.setMapDataSource(it) },
             onMapThemeStyleChanged = { viewModel.setMapThemeStyle(it) },
             onMapCameraViewChanged = { viewModel.setMapCameraView(it) },
             onDefaultOrientationChanged = { viewModel.setDefaultOrientationMode(it) },

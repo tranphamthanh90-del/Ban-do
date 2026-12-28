@@ -17,6 +17,7 @@ import com.example.model.AlertSource
 import com.example.model.AlertType
 import com.example.model.ApplicableVehicles
 import com.example.model.MapCameraView
+import com.example.model.MapDataSource
 import com.example.model.MapOrientationMode
 import com.example.model.MapThemeStyle
 import com.example.model.RoadEnvironment
@@ -45,6 +46,7 @@ class AlertPreferencesRepository(private val context: Context) {
         val ENABLED_GROUPS = stringSetPreferencesKey("enabled_alert_groups")
         val CUSTOM_POINTS_JSON = stringPreferencesKey("custom_alert_points_json")
         // Map Settings (Ver 2.1)
+        val MAP_DATA_SOURCE = stringPreferencesKey("map_data_source")
         val MAP_THEME_STYLE = stringPreferencesKey("map_theme_style")
         val MAP_CAMERA_VIEW = stringPreferencesKey("map_camera_view")
         val DEFAULT_ORIENTATION_MODE = stringPreferencesKey("default_orientation_mode")
@@ -78,6 +80,9 @@ class AlertPreferencesRepository(private val context: Context) {
             if (it in AlertPointsRepository.overspeedToleranceOptions) it else 0
         }
 
+        val mapDataSource = MapDataSource.entries.firstOrNull {
+            it.name == prefs[Keys.MAP_DATA_SOURCE]
+        } ?: MapDataSource.OSM_GOOGLE_HYBRID
         val mapStyle = MapThemeStyle.entries.firstOrNull { it.name == prefs[Keys.MAP_THEME_STYLE] }
             ?: if (prefs[Keys.LEGACY_DARK_MAP] == false) MapThemeStyle.LIGHT else MapThemeStyle.DARK
         val cameraView = MapCameraView.entries.firstOrNull { it.name == prefs[Keys.MAP_CAMERA_VIEW] }
@@ -98,6 +103,7 @@ class AlertPreferencesRepository(private val context: Context) {
             overpassScanEnabled = prefs[Keys.OVERPASS_SCAN_ENABLED] ?: false,
             radiusMultiplier = (prefs[Keys.RADIUS_MULTIPLIER] ?: 1.0f).coerceIn(0.8f, 1.5f),
             enabledGroups = parsedGroups,
+            mapDataSource = mapDataSource,
             mapThemeStyle = mapStyle,
             mapCameraView = cameraView,
             defaultOrientationMode = defaultOrientation,
@@ -149,6 +155,10 @@ class AlertPreferencesRepository(private val context: Context) {
         context.alertDataStore.edit {
             it[Keys.RADIUS_MULTIPLIER] = multiplier.coerceIn(0.8f, 1.5f)
         }
+    }
+
+    suspend fun setMapDataSource(source: MapDataSource) {
+        context.alertDataStore.edit { it[Keys.MAP_DATA_SOURCE] = source.name }
     }
 
     suspend fun setMapThemeStyle(style: MapThemeStyle) {

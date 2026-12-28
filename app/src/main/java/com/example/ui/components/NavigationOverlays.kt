@@ -313,14 +313,42 @@ fun DestinationSearchBar(
                                                 modifier = Modifier.size(18.dp)
                                             )
                                         }
+                                        val isGoogleSource = suggestion.id.startsWith("ggeo_") ||
+                                            suggestion.id.startsWith("gmap_")
+                                        val sourceBadgeColor = if (isGoogleSource) SpeedSafeEmerald else CyanAccent
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = suggestion.title,
-                                                style = MaterialTheme.typography.titleSmall,
-                                                color = Color.White,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = suggestion.title,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    color = Color.White,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .background(sourceBadgeColor.copy(alpha = 0.2f))
+                                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                                ) {
+                                                    Text(
+                                                        text = stringResource(
+                                                            if (isGoogleSource) {
+                                                                R.string.search_source_google
+                                                            } else {
+                                                                R.string.search_source_osm
+                                                            }
+                                                        ),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = sourceBadgeColor
+                                                    )
+                                                }
+                                            }
                                             Text(
                                                 text = suggestion.subtitle,
                                                 style = MaterialTheme.typography.bodyMedium,
@@ -525,7 +553,7 @@ fun TurnByTurnBanner(
                             modifier = Modifier.size(15.dp)
                         )
                         Text(
-                            text = stringResource(R.string.nav_rerouting_banner),
+                            text = stringResource(R.string.nav_rerouting_flexible_banner),
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = CockpitObsidian,

@@ -800,12 +800,18 @@ class OsmNavigationService(context: Context) {
 
     /**
      * Fetches up to 3 real turn-by-turn alternative routes from the free public OSRM Routing API.
+     * When [originBearingDegrees] is provided (e.g. live wrong-way / off-route rerouting),
+     * passes OSRM's `bearings` + `continue_straight=true` so navigation flexibly continues along
+     * the vehicle's actual forward direction instead of forcing an awkward U-turn, with automatic
+     * unconstrained fallback if no forward segment exists.
      */
     suspend fun fetchRoutes(
         origin: GeoCoordinate,
         destination: GeoCoordinate,
         destinationName: String,
-        vehicleProfile: VehicleProfile
+        vehicleProfile: VehicleProfile,
+        originBearingDegrees: Float? = null,
+        preferContinueStraight: Boolean = false
     ): Result<List<NavigationRoute>> = withContext(Dispatchers.IO) {
         runCatching {
             val coordsPath = String.format(
@@ -816,140 +822,226 @@ class OsmNavigationService(context: Context) {
                 destination.lng,
                 destination.lat
             )
-            val url = "https://router.project-osrm.org/route/v1/driving/$coordsPath".toHttpUrl()
-                .newBuilder()
-                .addQueryParameter("alternatives", "3")
-                .addQueryParameter("overview", "full")
-                .addQueryParameter("geometries", "geojson")
-                .addQueryParameter("steps", "true")
-                .addQueryParameter("annotations", "false")
-                .build()
 
-            val body = executeGet(url.toString())
-            val root = JSONObject(body)
-            val code = root.optString("code")
-            if (code != "Ok") {
-                throw IOException("OSRM routing failed: $code")
-            }
-
-            val routesArray = root.optJSONArray("routes")
-                ?: throw IOException("No routes returned by OSRM")
-            if (routesArray.length() == 0) {
-                throw IOException("Empty routes list")
-            }
-
-            val maxRoutes = minOf(routesArray.length(), 3)
-            val parsedRoutes = mutableListOf<NavigationRoute>()
-
-            for (rIdx in 0 until maxRoutes) {
-                val routeObj = routesArray.getJSONObject(rIdx)
-                val totalDistance = routeObj.optDouble("distance", 0.0)
-                val rawDuration = routeObj.optDouble("duration", 0.0)
-                val calibratedDuration = when (vehicleProfile) {
-                    VehicleProfile.MOTORBIKE -> rawDuration * 0.92
-                    VehicleProfile.CAR -> rawDuration * 1.12
-                }.coerceAtLeast(30.0)
-
-                val geometry = routeObj.getJSONObject("geometry")
-                val coordinatesArray = geometry.getJSONArray("coordinates")
-                val polylinePoints = ArrayList<GeoCoordinate>(coordinatesArray.length())
-                for (i in 0 until coordinatesArray.length()) {
-                    val pt = coordinatesArray.getJSONArray(i)
-                    polylinePoints.add(
-                        GeoCoordinate(
-                            lat = pt.getDouble(1),
-                            lng = pt.getDouble(0)
-                        )
+            val parsedRoutes = if (originBearingDegrees != null) {
+                val bearingInt = CardinalDirection.normalizeBearing(originBearingDegrees)
+                    .roundToInt()
+                    .coerceIn(0, 359)
+                runCatching {
+                    requestAndParseOsrmRoutes(
+                        coordsPath = coordsPath,
+                        destination = destination,
+                        destinationName = destinationName,
+                        vehicleProfile = vehicleProfile,
+                        bearingsParam = "$bearingInt,65;",
+                        continueStraight = true
+                    )
+                }.getOrElse {
+                    // Graceful fallback without strict bearing constraint (e.g., dead-end street)
+                    requestAndParseOsrmRoutes(
+                        coordsPath = coordsPath,
+                        destination = destination,
+                        destinationName = destinationName,
+                        vehicleProfile = vehicleProfile,
+                        bearingsParam = null,
+                        continueStraight = preferContinueStraight
                     )
                 }
+            } else {
+                requestAndParseOsrmRoutes(
+                    coordsPath = coordsPath,
+                    destination = destination,
+                    destinationName = destinationName,
+                    vehicleProfile = vehicleProfile,
+                    bearingsParam = null,
+                    continueStraight = preferContinueStraight
+                )
+            }
 
-                val steps = mutableListOf<NavigationStep>()
-                var summaryRoad = ""
-                val legs = routeObj.optJSONArray("legs")
-                if (legs != null && legs.length() > 0) {
-                    val leg0 = legs.getJSONObject(0)
-                    summaryRoad = leg0.optString("summary").trim()
-                    val rawSteps = leg0.optJSONArray("steps")
-                    if (rawSteps != null) {
-                        for (i in 0 until rawSteps.length()) {
-                            val stepObj = rawSteps.getJSONObject(i)
-                            val maneuver = stepObj.getJSONObject("maneuver")
-                            val type = maneuver.optString("type")
-                            val modifier = maneuver.optString("modifier")
-                            val exitNum = if (maneuver.has("exit")) maneuver.optInt("exit") else null
-                            val locArr = maneuver.getJSONArray("location")
-                            val roadName = stepObj.optString("name").trim()
-                                .ifEmpty { stepObj.optString("ref").trim() }
-                            val rawBearingAfter = if (maneuver.has("bearing_after")) {
-                                maneuver.optDouble("bearing_after", Double.NaN)
-                            } else {
-                                Double.NaN
+            if (originBearingDegrees != null && parsedRoutes.size > 1) {
+                val fastestSec = parsedRoutes.minOf { it.totalDurationSeconds }
+                parsedRoutes
+                    .sortedBy { route ->
+                        val firstTurn = route.steps.getOrNull(1) ?: route.steps.firstOrNull()
+                        val startsWithUturn = firstTurn?.kind == ManeuverKind.UTURN
+                        val stepBearing = route.steps.firstOrNull()?.bearingAfterDegrees
+                        val headingPenaltySec = if (stepBearing != null) {
+                            val diff = angularDifferenceDegrees(originBearingDegrees, stepBearing)
+                            when {
+                                diff <= 55f -> 0.0
+                                diff <= 105f -> 35.0
+                                else -> 110.0
                             }
-                            val bearingAfter = if (!rawBearingAfter.isNaN()) {
-                                CardinalDirection.normalizeBearing(rawBearingAfter.toFloat())
-                            } else {
-                                null
-                            }
-
-                            steps.add(
-                                NavigationStep(
-                                    index = i,
-                                    kind = mapOsrmManeuver(type, modifier),
-                                    roadName = roadName,
-                                    exitNumber = exitNum,
-                                    distanceMeters = stepObj.optDouble("distance", 0.0),
-                                    durationSeconds = stepObj.optDouble("duration", 0.0),
-                                    maneuverLocation = GeoCoordinate(
-                                        lat = locArr.getDouble(1),
-                                        lng = locArr.getDouble(0)
-                                    ),
-                                    bearingAfterDegrees = bearingAfter
-                                )
-                            )
+                        } else {
+                            0.0
+                        }
+                        val uturnPenaltySec = if (startsWithUturn) 95.0 else 0.0
+                        val withinFlexibleWindow = route.totalDurationSeconds <= fastestSec * 1.25 + 60.0
+                        if (withinFlexibleWindow) {
+                            route.totalDurationSeconds + headingPenaltySec + uturnPenaltySec
+                        } else {
+                            route.totalDurationSeconds + 180.0
                         }
                     }
-                }
+                    .mapIndexed { idx, route -> route.copy(routeIndex = idx) }
+            } else {
+                parsedRoutes
+                    .sortedBy { it.totalDurationSeconds }
+                    .mapIndexed { idx, route -> route.copy(routeIndex = idx) }
+            }
+        }
+    }
 
-                if (summaryRoad.isBlank()) {
-                    summaryRoad = steps
-                        .filter { it.roadName.isNotBlank() }
-                        .maxByOrNull { it.distanceMeters }
-                        ?.roadName
-                        .orEmpty()
-                }
+    private fun requestAndParseOsrmRoutes(
+        coordsPath: String,
+        destination: GeoCoordinate,
+        destinationName: String,
+        vehicleProfile: VehicleProfile,
+        bearingsParam: String?,
+        continueStraight: Boolean
+    ): List<NavigationRoute> {
+        val urlBuilder = "https://router.project-osrm.org/route/v1/driving/$coordsPath".toHttpUrl()
+            .newBuilder()
+            .addQueryParameter("alternatives", "3")
+            .addQueryParameter("overview", "full")
+            .addQueryParameter("geometries", "geojson")
+            .addQueryParameter("steps", "true")
+            .addQueryParameter("annotations", "false")
+        if (bearingsParam != null) {
+            urlBuilder.addQueryParameter("bearings", bearingsParam)
+        }
+        if (continueStraight) {
+            urlBuilder.addQueryParameter("continue_straight", "true")
+        }
 
-                val enrichedSteps = steps.mapIndexed { idx, step ->
-                    if (step.bearingAfterDegrees != null || step.kind == ManeuverKind.ARRIVE) {
-                        step
-                    } else {
-                        val nextLoc = steps.getOrNull(idx + 1)?.maneuverLocation
-                            ?: polylinePoints.getOrNull(1)
-                        val computed = nextLoc?.let {
-                            CardinalDirection.computeBearing(step.maneuverLocation, it)
-                        }
-                        step.copy(bearingAfterDegrees = computed)
-                    }
-                }
+        val body = executeGet(urlBuilder.build().toString())
+        val root = JSONObject(body)
+        val code = root.optString("code")
+        if (code != "Ok") {
+            throw IOException("OSRM routing failed: $code")
+        }
 
-                parsedRoutes.add(
-                    NavigationRoute(
-                        routeIndex = rIdx,
-                        summaryRoadName = summaryRoad,
-                        destinationName = destinationName,
-                        destination = destination,
-                        vehicleProfile = vehicleProfile,
-                        polylinePoints = polylinePoints,
-                        steps = enrichedSteps,
-                        totalDistanceMeters = totalDistance,
-                        totalDurationSeconds = calibratedDuration
+        val routesArray = root.optJSONArray("routes")
+            ?: throw IOException("No routes returned by OSRM")
+        if (routesArray.length() == 0) {
+            throw IOException("Empty routes list")
+        }
+
+        val maxRoutes = minOf(routesArray.length(), 3)
+        val parsedRoutes = mutableListOf<NavigationRoute>()
+
+        for (rIdx in 0 until maxRoutes) {
+            val routeObj = routesArray.getJSONObject(rIdx)
+            val totalDistance = routeObj.optDouble("distance", 0.0)
+            val rawDuration = routeObj.optDouble("duration", 0.0)
+            val calibratedDuration = when (vehicleProfile) {
+                VehicleProfile.MOTORBIKE -> rawDuration * 0.92
+                VehicleProfile.CAR -> rawDuration * 1.12
+            }.coerceAtLeast(30.0)
+
+            val geometry = routeObj.getJSONObject("geometry")
+            val coordinatesArray = geometry.getJSONArray("coordinates")
+            val polylinePoints = ArrayList<GeoCoordinate>(coordinatesArray.length())
+            for (i in 0 until coordinatesArray.length()) {
+                val pt = coordinatesArray.getJSONArray(i)
+                polylinePoints.add(
+                    GeoCoordinate(
+                        lat = pt.getDouble(1),
+                        lng = pt.getDouble(0)
                     )
                 )
             }
 
-            parsedRoutes
-                .sortedBy { it.totalDurationSeconds }
-                .mapIndexed { idx, route -> route.copy(routeIndex = idx) }
+            val steps = mutableListOf<NavigationStep>()
+            var summaryRoad = ""
+            val legs = routeObj.optJSONArray("legs")
+            if (legs != null && legs.length() > 0) {
+                val leg0 = legs.getJSONObject(0)
+                summaryRoad = leg0.optString("summary").trim()
+                val rawSteps = leg0.optJSONArray("steps")
+                if (rawSteps != null) {
+                    for (i in 0 until rawSteps.length()) {
+                        val stepObj = rawSteps.getJSONObject(i)
+                        val maneuver = stepObj.getJSONObject("maneuver")
+                        val type = maneuver.optString("type")
+                        val modifier = maneuver.optString("modifier")
+                        val exitNum = if (maneuver.has("exit")) maneuver.optInt("exit") else null
+                        val locArr = maneuver.getJSONArray("location")
+                        val roadName = stepObj.optString("name").trim()
+                            .ifEmpty { stepObj.optString("ref").trim() }
+                        val rawBearingAfter = if (maneuver.has("bearing_after")) {
+                            maneuver.optDouble("bearing_after", Double.NaN)
+                        } else {
+                            Double.NaN
+                        }
+                        val bearingAfter = if (!rawBearingAfter.isNaN()) {
+                            CardinalDirection.normalizeBearing(rawBearingAfter.toFloat())
+                        } else {
+                            null
+                        }
+
+                        steps.add(
+                            NavigationStep(
+                                index = i,
+                                kind = mapOsrmManeuver(type, modifier),
+                                roadName = roadName,
+                                exitNumber = exitNum,
+                                distanceMeters = stepObj.optDouble("distance", 0.0),
+                                durationSeconds = stepObj.optDouble("duration", 0.0),
+                                maneuverLocation = GeoCoordinate(
+                                    lat = locArr.getDouble(1),
+                                    lng = locArr.getDouble(0)
+                                ),
+                                bearingAfterDegrees = bearingAfter
+                            )
+                        )
+                    }
+                }
+            }
+
+            if (summaryRoad.isBlank()) {
+                summaryRoad = steps
+                    .filter { it.roadName.isNotBlank() }
+                    .maxByOrNull { it.distanceMeters }
+                    ?.roadName
+                    .orEmpty()
+            }
+
+            val enrichedSteps = steps.mapIndexed { idx, step ->
+                if (step.bearingAfterDegrees != null || step.kind == ManeuverKind.ARRIVE) {
+                    step
+                } else {
+                    val nextLoc = steps.getOrNull(idx + 1)?.maneuverLocation
+                        ?: polylinePoints.getOrNull(1)
+                    val computed = nextLoc?.let {
+                        CardinalDirection.computeBearing(step.maneuverLocation, it)
+                    }
+                    step.copy(bearingAfterDegrees = computed)
+                }
+            }
+
+            parsedRoutes.add(
+                NavigationRoute(
+                    routeIndex = rIdx,
+                    summaryRoadName = summaryRoad,
+                    destinationName = destinationName,
+                    destination = destination,
+                    vehicleProfile = vehicleProfile,
+                    polylinePoints = polylinePoints,
+                    steps = enrichedSteps,
+                    totalDistanceMeters = totalDistance,
+                    totalDurationSeconds = calibratedDuration
+                )
+            )
         }
+
+        return parsedRoutes
+    }
+
+    private fun angularDifferenceDegrees(a: Float, b: Float): Float {
+        var diff = abs(CardinalDirection.normalizeBearing(a) - CardinalDirection.normalizeBearing(b)) % 360f
+        if (diff > 180f) diff = 360f - diff
+        return diff
     }
 
     private fun executeGet(url: String): String {

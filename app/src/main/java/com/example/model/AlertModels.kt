@@ -72,6 +72,15 @@ enum class MapCameraView(@StringRes val labelRes: Int) {
 }
 
 /**
+ * Selectable map tile + data fusion source (OpenStreetMap + Google).
+ */
+enum class MapDataSource(@StringRes val labelRes: Int) {
+    OSM_GOOGLE_HYBRID(R.string.map_source_osm_google),
+    GOOGLE_SATELLITE_OSM(R.string.map_source_google_satellite),
+    OSM_STANDARD(R.string.map_source_osm_only)
+}
+
+/**
  * Map QCVN 41 sign marker scale preference.
  */
 enum class SignMarkerSize(
@@ -413,6 +422,7 @@ data class AlertPreferences(
     val radiusMultiplier: Float = 1.0f,
     val enabledGroups: Set<AlertFilterGroup> = AlertFilterGroup.entries.toSet(),
     // Map Settings (Ver 2.1)
+    val mapDataSource: MapDataSource = MapDataSource.OSM_GOOGLE_HYBRID,
     val mapThemeStyle: MapThemeStyle = MapThemeStyle.DARK,
     val mapCameraView: MapCameraView = MapCameraView.VIEW_3D,
     val defaultOrientationMode: MapOrientationMode = MapOrientationMode.HEADING_UP,

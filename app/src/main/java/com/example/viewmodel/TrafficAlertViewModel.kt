@@ -22,6 +22,7 @@ import com.example.model.DrivingTelemetry
 import com.example.model.GeoCoordinate
 import com.example.model.ManeuverKind
 import com.example.model.MapCameraView
+import com.example.model.MapDataSource
 import com.example.model.MapOrientationMode
 import com.example.model.MapThemeStyle
 import com.example.model.MapZoomCommand
@@ -128,6 +129,9 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
     private var lastAlertSpokenTimeMs: Long = 0L
     private var hasAppliedInitialOrientation: Boolean = false
     private var consecutiveOffRouteCount: Int = 0
+    private var consecutiveWrongWayCount: Int = 0
+    private var minDistToCurrentManeuver: Int = Int.MAX_VALUE
+    private var trackedManeuverStepIndex: Int = -1
     private var lastRerouteTimeMs: Long = 0L
 
     init {
@@ -777,6 +781,9 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         activeStepIndex = 0
         spokenStepThresholds.clear()
         consecutiveOffRouteCount = 0
+        consecutiveWrongWayCount = 0
+        minDistToCurrentManeuver = Int.MAX_VALUE
+        trackedManeuverStepIndex = -1
 
         val primary = routes.first()
         val initialInstruction = buildTurnInstruction(primary, _uiState.value.telemetry.coordinate)
@@ -813,7 +820,7 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         }
 
         if (isRerouteUpdate) {
-            emitToast(context.getString(R.string.toast_reroute_updated))
+            emitToast(context.getString(R.string.toast_reroute_flexible_updated))
             if (_uiState.value.preferences.voiceAlertsEnabled && initialInstruction != null) {
                 val firstStep = primary.steps.getOrNull(1) ?: initialInstruction.currentStep
                 val stepText = OsmNavigationService.formatStepInstruction(
@@ -834,15 +841,26 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
-    private fun triggerAutoReroute(origin: GeoCoordinate, currentRoute: NavigationRoute) {
+    private fun triggerAutoReroute(
+        origin: GeoCoordinate,
+        currentRoute: NavigationRoute,
+        vehicleBearing: Float,
+        vehicleSpeedKmh: Int,
+        isWrongWay: Boolean
+    ) {
         val now = System.currentTimeMillis()
         lastRerouteTimeMs = now
         consecutiveOffRouteCount = 0
+        consecutiveWrongWayCount = 0
+        minDistToCurrentManeuver = Int.MAX_VALUE
+        trackedManeuverStepIndex = -1
 
         val context = getApplication<Application>()
         _uiState.update { it.copy(isRerouting = true) }
 
-        val rerouteMessage = context.getString(R.string.tts_off_route_rerouting)
+        val rerouteMessage = context.getString(
+            if (isWrongWay) R.string.tts_wrong_way_rerouting else R.string.tts_off_route_rerouting
+        )
         emitToast(rerouteMessage)
         if (_uiState.value.preferences.voiceAlertsEnabled) {
             emitVoice(
@@ -855,13 +873,16 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
             )
         }
 
+        val forwardBearing = if (vehicleSpeedKmh >= 6) vehicleBearing else null
         routeJob?.cancel()
         routeJob = viewModelScope.launch {
             val result = navigationService.fetchRoutes(
                 origin = origin,
                 destination = currentRoute.destination,
                 destinationName = currentRoute.destinationName,
-                vehicleProfile = _uiState.value.vehicleProfile
+                vehicleProfile = _uiState.value.vehicleProfile,
+                originBearingDegrees = forwardBearing,
+                preferContinueStraight = true
             )
             result.fold(
                 onSuccess = { rawRoutes ->
@@ -1194,19 +1215,90 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
                     navVoice = evaluateTurnVoiceAnnouncement(turnInstruction)
                 }
 
-                // Automatic off-route detection & live OSRM rerouting during real GPS navigation
+                // Flexible multi-signal off-route & wrong-direction detection during real GPS navigation
                 if (!telemetry.isSimulated && telemetry.hasGpsFix && !state.isRerouting && route.polylinePoints.size >= 2) {
-                    val offRouteDist = distancePointToPolylineMeters(telemetry.coordinate, route.polylinePoints)
-                    if (offRouteDist <= OFF_ROUTE_RESET_METERS) {
-                        consecutiveOffRouteCount = 0
-                    } else {
-                        consecutiveOffRouteCount++
+                    val segmentMatch = findNearestPolylineSegment(telemetry.coordinate, route.polylinePoints)
+                    val offRouteDist = segmentMatch.distanceMeters
+
+                    // 1. Instant seamless snap to another already-fetched alternative route if driver switched onto it
+                    var snappedToAlternative = false
+                    if (offRouteDist >= 34.0 && state.alternativeRoutes.size > 1) {
+                        var bestAltIdx = -1
+                        var bestAltDist = Double.MAX_VALUE
+                        state.alternativeRoutes.forEachIndexed { idx, alt ->
+                            if (idx != state.selectedRouteIndex && alt.polylinePoints.size >= 2) {
+                                val altDist = distancePointToPolylineMeters(telemetry.coordinate, alt.polylinePoints)
+                                if (altDist < bestAltDist) {
+                                    bestAltDist = altDist
+                                    bestAltIdx = idx
+                                }
+                            }
+                        }
+                        if (bestAltIdx >= 0 && bestAltDist <= 28.0 && bestAltDist + 14.0 < offRouteDist) {
+                            snappedToAlternative = true
+                            val switchedRoute = state.alternativeRoutes[bestAltIdx]
+                            activeStepIndex = 0
+                            spokenStepThresholds.clear()
+                            consecutiveOffRouteCount = 0
+                            consecutiveWrongWayCount = 0
+                            minDistToCurrentManeuver = Int.MAX_VALUE
+                            trackedManeuverStepIndex = -1
+                            advanceStepIndexIfNeeded(switchedRoute, telemetry.coordinate)
+                            turnInstruction = buildTurnInstruction(switchedRoute, telemetry.coordinate)
+                            _uiState.update { it.copy(selectedRouteIndex = bestAltIdx) }
+                            emitToast(getApplication<Application>().getString(R.string.toast_reroute_switched_alt))
+                        }
+                    }
+
+                    if (!snappedToAlternative) {
+                        // 2. Track distance drift away from upcoming maneuver (missed turn detection)
+                        val stepIdx = turnInstruction?.currentStep?.index ?: -1
+                        val curManeuverDist = turnInstruction?.distanceToManeuverMeters ?: Int.MAX_VALUE
+                        if (stepIdx != trackedManeuverStepIndex) {
+                            trackedManeuverStepIndex = stepIdx
+                            minDistToCurrentManeuver = curManeuverDist
+                        } else if (curManeuverDist < minDistToCurrentManeuver) {
+                            minDistToCurrentManeuver = curManeuverDist
+                        }
+                        val movingAwayMeters = if (minDistToCurrentManeuver < Int.MAX_VALUE) {
+                            (curManeuverDist - minDistToCurrentManeuver).coerceAtLeast(0)
+                        } else {
+                            0
+                        }
+
+                        // 3. Detect opposite-direction / wrong-way driving even while still on the same road
+                        val isGoingOpposite = if (telemetry.speedKmh >= 8 && segmentMatch.segmentBearingDegrees != null) {
+                            angularDifferenceDegrees(telemetry.bearing, segmentMatch.segmentBearingDegrees) >= 115f
+                        } else {
+                            false
+                        }
+                        if (isGoingOpposite) {
+                            consecutiveWrongWayCount++
+                        } else {
+                            consecutiveWrongWayCount = 0
+                        }
+
+                        if (offRouteDist <= OFF_ROUTE_RESET_METERS) {
+                            consecutiveOffRouteCount = 0
+                        } else {
+                            consecutiveOffRouteCount++
+                        }
+
                         val now = System.currentTimeMillis()
-                        val shouldReroute = (offRouteDist >= OFF_ROUTE_IMMEDIATE_METERS ||
-                            (offRouteDist >= OFF_ROUTE_CONFIRM_METERS && consecutiveOffRouteCount >= 2)) &&
-                            (now - lastRerouteTimeMs >= REROUTE_COOLDOWN_MS)
-                        if (shouldReroute) {
-                            triggerAutoReroute(telemetry.coordinate, route)
+                        val cooldownElapsed = (now - lastRerouteTimeMs) >= REROUTE_COOLDOWN_MS
+                        val wrongWayTrigger = consecutiveWrongWayCount >= 2 && telemetry.speedKmh >= 10
+                        val missedTurnTrigger = movingAwayMeters >= 45 && offRouteDist >= 24.0 && telemetry.speedKmh >= 10
+                        val offRouteTrigger = offRouteDist >= OFF_ROUTE_IMMEDIATE_METERS ||
+                            (offRouteDist >= OFF_ROUTE_CONFIRM_METERS && consecutiveOffRouteCount >= 2)
+
+                        if (cooldownElapsed && (wrongWayTrigger || missedTurnTrigger || offRouteTrigger)) {
+                            triggerAutoReroute(
+                                origin = telemetry.coordinate,
+                                currentRoute = route,
+                                vehicleBearing = telemetry.bearing,
+                                vehicleSpeedKmh = telemetry.speedKmh,
+                                isWrongWay = wrongWayTrigger || missedTurnTrigger
+                            )
                         }
                     }
                 }
@@ -1455,12 +1547,42 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         viewModelScope.launch { preferencesRepository.setAutoPipEnabled(enabled) }
     }
 
+    fun setMapDataSource(source: MapDataSource) {
+        val context = getApplication<Application>()
+        viewModelScope.launch { preferencesRepository.setMapDataSource(source) }
+        emitToast(
+            context.getString(R.string.toast_map_source_changed, context.getString(source.labelRes))
+        )
+    }
+
+    fun cycleMapDataSource() {
+        val entries = MapDataSource.entries
+        val currentIdx = entries.indexOf(_uiState.value.preferences.mapDataSource).coerceAtLeast(0)
+        val next = entries[(currentIdx + 1) % entries.size]
+        setMapDataSource(next)
+    }
+
     fun setMapThemeStyle(style: MapThemeStyle) {
         viewModelScope.launch { preferencesRepository.setMapThemeStyle(style) }
     }
 
     fun setMapCameraView(view: MapCameraView) {
         viewModelScope.launch { preferencesRepository.setMapCameraView(view) }
+    }
+
+    fun toggleMap3dView() {
+        val context = getApplication<Application>()
+        val next = if (_uiState.value.preferences.mapCameraView == MapCameraView.VIEW_3D) {
+            MapCameraView.VIEW_2D
+        } else {
+            MapCameraView.VIEW_3D
+        }
+        viewModelScope.launch { preferencesRepository.setMapCameraView(next) }
+        emitToast(
+            context.getString(
+                if (next == MapCameraView.VIEW_3D) R.string.toast_map_view_3d else R.string.toast_map_view_2d
+            )
+        )
     }
 
     fun setDefaultOrientationMode(mode: MapOrientationMode) {
@@ -1619,10 +1741,63 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
     companion object {
         const val DEFAULT_SPEED_LIMIT_KMH = 60
         private const val CORRIDOR_BUFFER_METERS = 150.0
-        private const val OFF_ROUTE_RESET_METERS = 52.0
-        private const val OFF_ROUTE_CONFIRM_METERS = 65.0
-        private const val OFF_ROUTE_IMMEDIATE_METERS = 90.0
-        private const val REROUTE_COOLDOWN_MS = 8_000L
+        private const val OFF_ROUTE_RESET_METERS = 32.0
+        private const val OFF_ROUTE_CONFIRM_METERS = 38.0
+        private const val OFF_ROUTE_IMMEDIATE_METERS = 65.0
+        private const val REROUTE_COOLDOWN_MS = 4_500L
+
+        private data class PolylineSegmentMatch(
+            val distanceMeters: Double,
+            val segmentBearingDegrees: Float?
+        )
+
+        private fun angularDifferenceDegrees(a: Float, b: Float): Float {
+            var diff = abs(CardinalDirection.normalizeBearing(a) - CardinalDirection.normalizeBearing(b)) % 360f
+            if (diff > 180f) diff = 360f - diff
+            return diff
+        }
+
+        private fun findNearestPolylineSegment(
+            point: GeoCoordinate,
+            polyline: List<GeoCoordinate>
+        ): PolylineSegmentMatch {
+            var minDist = Double.MAX_VALUE
+            var bestBearing: Float? = null
+            val cosLat = cos(Math.toRadians(point.lat))
+            val metersPerDegLat = 111_320.0
+            val metersPerDegLng = 111_320.0 * cosLat
+
+            val px = point.lng * metersPerDegLng
+            val py = point.lat * metersPerDegLat
+
+            for (i in 0 until polyline.lastIndex) {
+                val a = polyline[i]
+                val b = polyline[i + 1]
+                val ax = a.lng * metersPerDegLng
+                val ay = a.lat * metersPerDegLat
+                val bx = b.lng * metersPerDegLng
+                val by = b.lat * metersPerDegLat
+
+                val dx = bx - ax
+                val dy = by - ay
+                val lenSq = dx * dx + dy * dy
+                val t = if (lenSq < 1e-6) {
+                    0.0
+                } else {
+                    (((px - ax) * dx + (py - ay) * dy) / lenSq).coerceIn(0.0, 1.0)
+                }
+                val projX = ax + t * dx
+                val projY = ay + t * dy
+                val dist = sqrt((px - projX) * (px - projX) + (py - projY) * (py - projY))
+                if (dist < minDist) {
+                    minDist = dist
+                    if (lenSq >= 1e-4) {
+                        bestBearing = CardinalDirection.computeBearing(a, b)
+                    }
+                }
+            }
+            return PolylineSegmentMatch(minDist, bestBearing)
+        }
 
         fun distanceMeters(a: GeoCoordinate, b: GeoCoordinate): Float {
             val result = FloatArray(1)

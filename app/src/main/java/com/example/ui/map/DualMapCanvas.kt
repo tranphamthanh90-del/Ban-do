@@ -13,7 +13,14 @@ import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.view.MotionEvent
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -24,8 +31,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -38,6 +52,7 @@ import com.example.model.CardinalDirection
 import com.example.model.DrivingTelemetry
 import com.example.model.GeoCoordinate
 import com.example.model.MapCameraView
+import com.example.model.MapDataSource
 import com.example.model.MapZoomCommand
 import com.example.model.NavigationPhase
 import com.example.model.NavigationRoute
@@ -50,9 +65,12 @@ import org.osmdroid.events.MapEventsReceiver
 import org.osmdroid.events.MapListener
 import org.osmdroid.events.ScrollEvent
 import org.osmdroid.events.ZoomEvent
+import org.osmdroid.tileprovider.tilesource.ITileSource
+import org.osmdroid.tileprovider.tilesource.OnlineTileSourceBase
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
 import org.osmdroid.util.BoundingBox
 import org.osmdroid.util.GeoPoint
+import org.osmdroid.util.MapTileIndex
 import org.osmdroid.views.CustomZoomButtonsController
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.MapEventsOverlay
@@ -82,6 +100,7 @@ fun OsmNavigationMap(
     pinnedDestination: GeoCoordinate?,
     pinnedDestinationName: String?,
     radiusMultiplier: Float,
+    mapDataSource: MapDataSource,
     darkMapEnabled: Boolean,
     mapCameraView: MapCameraView,
     autoZoomBySpeed: Boolean,
@@ -144,9 +163,12 @@ fun OsmNavigationMap(
         })
     }
 
+    var appliedDataSource by remember { mutableStateOf<MapDataSource?>(null) }
+
     val mapView = remember {
         MapView(context).apply {
-            setTileSource(TileSourceFactory.MAPNIK)
+            setTileSource(tileSourceFor(mapDataSource))
+            appliedDataSource = mapDataSource
             setMultiTouchControls(true)
             minZoomLevel = 4.0
             maxZoomLevel = 20.0
@@ -436,13 +458,46 @@ fun OsmNavigationMap(
     val vehiclePuckOnlyDrawable = remember(context) { createVehiclePuckDrawable(context, includeBeam = false) }
     val destinationDrawable = remember(context) { createDestinationPinDrawable(context) }
 
-    AndroidView(
-        factory = { mapView },
-        modifier = modifier.fillMaxSize(),
-        update = { view ->
-            view.overlayManager.tilesOverlay.setColorFilter(
-                if (darkMapEnabled) TilesOverlay.INVERT_COLORS else null
-            )
+    val is3dActive = mapCameraView == MapCameraView.VIEW_3D
+    val animatedTiltDeg by animateFloatAsState(
+        targetValue = if (is3dActive) 40f else 0f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.85f),
+        label = "map_3d_tilt"
+    )
+    val animatedScaleX by animateFloatAsState(
+        targetValue = if (is3dActive) 1.24f else 1.0f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.85f),
+        label = "map_3d_scale_x"
+    )
+    val animatedScaleY by animateFloatAsState(
+        targetValue = if (is3dActive) 1.32f else 1.0f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.85f),
+        label = "map_3d_scale_y"
+    )
+
+    Box(modifier = modifier.fillMaxSize().clipToBounds()) {
+        AndroidView(
+            factory = { mapView },
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    rotationX = animatedTiltDeg
+                    cameraDistance = 24f * density
+                    scaleX = animatedScaleX
+                    scaleY = animatedScaleY
+                    transformOrigin = TransformOrigin(0.5f, 0.74f)
+                },
+            update = { view ->
+                if (appliedDataSource != mapDataSource) {
+                    view.setTileSource(tileSourceFor(mapDataSource))
+                    appliedDataSource = mapDataSource
+                }
+
+                // Never invert satellite imagery; invert road maps cleanly when dark mode is active
+                val shouldInvert = darkMapEnabled && mapDataSource != MapDataSource.GOOGLE_SATELLITE_OSM
+                view.overlayManager.tilesOverlay.setColorFilter(
+                    if (shouldInvert) TilesOverlay.INVERT_COLORS else null
+                )
 
             // Enforce locked zoom level defensively on every frame when lockMapZoom is enabled
             if (lockMapZoom) {
@@ -701,6 +756,78 @@ fun OsmNavigationMap(
             view.invalidate()
         }
     )
+
+        // Subtle 3D atmospheric horizon mist along the top edge when 3D perspective is active
+        if (animatedTiltDeg > 2f) {
+            val horizonColor = if (darkMapEnabled || mapDataSource == MapDataSource.GOOGLE_SATELLITE_OSM) {
+                Color(0xFF0A0F1A)
+            } else {
+                Color(0xFFDCE8F8)
+            }
+            val mistAlpha = ((animatedTiltDeg / 40f) * 0.78f).coerceIn(0f, 0.78f)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(112.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                horizonColor.copy(alpha = mistAlpha),
+                                horizonColor.copy(alpha = mistAlpha * 0.35f),
+                                Color.Transparent
+                            )
+                        )
+                    )
+            )
+        }
+    }
+}
+
+private fun tileSourceFor(source: MapDataSource): ITileSource = when (source) {
+    MapDataSource.OSM_GOOGLE_HYBRID -> GoogleRoadViTileSource
+    MapDataSource.GOOGLE_SATELLITE_OSM -> GoogleSatelliteHybridViTileSource
+    MapDataSource.OSM_STANDARD -> TileSourceFactory.MAPNIK
+}
+
+private object GoogleRoadViTileSource : OnlineTileSourceBase(
+    "GoogleRoadVi",
+    0,
+    20,
+    256,
+    ".png",
+    arrayOf(
+        "https://mt0.google.com/vt/lyrs=m&hl=vi&gl=VN&",
+        "https://mt1.google.com/vt/lyrs=m&hl=vi&gl=VN&",
+        "https://mt2.google.com/vt/lyrs=m&hl=vi&gl=VN&",
+        "https://mt3.google.com/vt/lyrs=m&hl=vi&gl=VN&"
+    )
+) {
+    override fun getTileURLString(pMapTileIndex: Long): String {
+        return "${baseUrl}x=${MapTileIndex.getX(pMapTileIndex)}" +
+            "&y=${MapTileIndex.getY(pMapTileIndex)}" +
+            "&z=${MapTileIndex.getZoom(pMapTileIndex)}"
+    }
+}
+
+private object GoogleSatelliteHybridViTileSource : OnlineTileSourceBase(
+    "GoogleSatelliteHybridVi",
+    0,
+    20,
+    256,
+    ".jpg",
+    arrayOf(
+        "https://mt0.google.com/vt/lyrs=y&hl=vi&gl=VN&",
+        "https://mt1.google.com/vt/lyrs=y&hl=vi&gl=VN&",
+        "https://mt2.google.com/vt/lyrs=y&hl=vi&gl=VN&",
+        "https://mt3.google.com/vt/lyrs=y&hl=vi&gl=VN&"
+    )
+) {
+    override fun getTileURLString(pMapTileIndex: Long): String {
+        return "${baseUrl}x=${MapTileIndex.getX(pMapTileIndex)}" +
+            "&y=${MapTileIndex.getY(pMapTileIndex)}" +
+            "&z=${MapTileIndex.getZoom(pMapTileIndex)}"
+    }
 }
 
 private class MapGestureGuardState {

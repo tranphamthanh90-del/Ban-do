@@ -41,13 +41,16 @@ import androidx.compose.material.icons.rounded.Directions
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.GpsFixed
 import androidx.compose.material.icons.rounded.GpsNotFixed
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.SatelliteAlt
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.TwoWheeler
@@ -89,6 +92,8 @@ import com.example.model.AlertPoint
 import com.example.model.AlertSource
 import com.example.model.ApplicableVehicles
 import com.example.model.DrivingTelemetry
+import com.example.model.MapCameraView
+import com.example.model.MapDataSource
 import com.example.model.VehicleProfile
 import com.example.ui.theme.AlertCameraRed
 import com.example.ui.theme.AlertNoStopAmber
@@ -832,6 +837,72 @@ fun MapZoomControls(
                     modifier = Modifier.size(21.dp)
                 )
             }
+        }
+    }
+}
+
+@Composable
+fun Map3dToggleButton(
+    cameraView: MapCameraView,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val is3d = cameraView == MapCameraView.VIEW_3D
+    val cd = stringResource(R.string.map_3d_toggle_cd)
+    Surface(
+        color = if (is3d) NavRouteBlue.copy(alpha = 0.34f) else CockpitGlass,
+        shape = CircleShape,
+        border = BorderStroke(
+            width = if (is3d) 1.6.dp else 1.dp,
+            color = if (is3d) CyanAccent else CockpitBorder
+        ),
+        shadowElevation = 6.dp,
+        modifier = modifier
+    ) {
+        IconButton(
+            onClick = onClick,
+            modifier = Modifier
+                .semantics { contentDescription = cd }
+                .testTag("map_3d_toggle_button")
+        ) {
+            Text(
+                text = stringResource(if (is3d) R.string.map_3d_short else R.string.map_2d_short),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.ExtraBold,
+                color = if (is3d) CyanAccent else Color.White.copy(alpha = 0.85f)
+            )
+        }
+    }
+}
+
+@Composable
+fun MapLayerToggleButton(
+    dataSource: MapDataSource,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val (icon, tint) = when (dataSource) {
+        MapDataSource.OSM_GOOGLE_HYBRID -> Icons.Rounded.Layers to SpeedSafeEmerald
+        MapDataSource.GOOGLE_SATELLITE_OSM -> Icons.Rounded.SatelliteAlt to AlertNoStopAmber
+        MapDataSource.OSM_STANDARD -> Icons.Rounded.Public to CyanAccent
+    }
+    Surface(
+        color = CockpitGlass,
+        shape = CircleShape,
+        border = BorderStroke(1.2.dp, tint.copy(alpha = 0.65f)),
+        shadowElevation = 6.dp,
+        modifier = modifier
+    ) {
+        IconButton(
+            onClick = onClick,
+            modifier = Modifier.testTag("map_layer_toggle_button")
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = stringResource(R.string.map_layer_switch_cd),
+                tint = tint,
+                modifier = Modifier.size(22.dp)
+            )
         }
     }
 }

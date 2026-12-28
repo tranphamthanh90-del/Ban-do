@@ -40,8 +40,10 @@ import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.SatelliteAlt
 import androidx.compose.material.icons.rounded.ScreenLockPortrait
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Storage
@@ -88,6 +90,7 @@ import com.example.model.AlertPreferences
 import com.example.model.AlertSource
 import com.example.model.ApplicableVehicles
 import com.example.model.MapCameraView
+import com.example.model.MapDataSource
 import com.example.model.MapOrientationMode
 import com.example.model.MapThemeStyle
 import com.example.model.RoadEnvironment
@@ -353,6 +356,7 @@ fun AlertSettingsBottomSheet(
     onRadiusMultiplierChanged: (Float) -> Unit,
     onToggleAlertGroup: (AlertFilterGroup) -> Unit,
     // Map Settings callbacks
+    onMapDataSourceChanged: (MapDataSource) -> Unit,
     onMapThemeStyleChanged: (MapThemeStyle) -> Unit,
     onMapCameraViewChanged: (MapCameraView) -> Unit,
     onDefaultOrientationChanged: (MapOrientationMode) -> Unit,
@@ -613,6 +617,40 @@ fun AlertSettingsBottomSheet(
                     }
 
                     SettingsCategoryTab.MAP -> {
+                        // 0. Hybrid Map Data Source (OSM + Google / Google Satellite + OSM / OSM Standard)
+                        Text(
+                            text = stringResource(R.string.map_settings_source_section),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            MapDataSource.entries.forEach { source ->
+                                val icon = when (source) {
+                                    MapDataSource.OSM_GOOGLE_HYBRID -> Icons.Rounded.Layers
+                                    MapDataSource.GOOGLE_SATELLITE_OSM -> Icons.Rounded.SatelliteAlt
+                                    MapDataSource.OSM_STANDARD -> Icons.Rounded.Public
+                                }
+                                FilterChip(
+                                    selected = preferences.mapDataSource == source,
+                                    onClick = { onMapDataSourceChanged(source) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = icon,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    label = { Text(stringResource(source.labelRes)) },
+                                    modifier = Modifier.testTag("map_source_${source.name.lowercase()}")
+                                )
+                            }
+                        }
+
                         // 1. Map Theme Style (Light / Dark / Auto 18:00-06:00)
                         Text(
                             text = stringResource(R.string.map_settings_style_section),

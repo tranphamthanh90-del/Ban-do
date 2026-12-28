@@ -312,4 +312,23 @@
     <string name="speedo_size_xlarge">Rất lớn</string>
     <string name="speedo_resize_cd">Chạm để đổi nhanh kích thước ô thông báo tốc độ</string>
     <string name="toast_speedo_size_changed">Cỡ ô tốc độ: %1$s (%2$d%%)</string>
+
+    <!-- Hybrid OSM + Google Map Layers, 3D Map Mode & Flexible Rerouting -->
+    <string name="map_settings_source_section">Nguồn dữ liệu bản đồ (OSM + Google)</string>
+    <string name="map_source_osm_google">OSM + Google</string>
+    <string name="map_source_google_satellite">Vệ tinh Google + OSM</string>
+    <string name="map_source_osm_only">OpenStreetMap</string>
+    <string name="map_layer_switch_cd">Chuyển nguồn bản đồ (OSM + Google / Vệ tinh / OSM)</string>
+    <string name="toast_map_source_changed">Nguồn bản đồ: %1$s</string>
+    <string name="map_3d_toggle_cd">Chuyển nhanh góc nhìn bản đồ 3D / 2D</string>
+    <string name="map_3d_short">3D</string>
+    <string name="map_2d_short">2D</string>
+    <string name="toast_map_view_3d">Đã bật chế độ bản đồ 3D nghiêng dẫn đường</string>
+    <string name="toast_map_view_2d">Đã chuyển sang bản đồ 2D phẳng</string>
+    <string name="search_source_google">Google</string>
+    <string name="search_source_osm">OSM</string>
+    <string name="nav_rerouting_flexible_banner">Đổi hướng đi • Đang chọn tuyến mới linh động…</string>
+    <string name="tts_wrong_way_rerouting">Bạn đã đi lệch hướng, đang chọn lộ trình mới theo hướng hiện tại</string>
+    <string name="toast_reroute_switched_alt">Đã chuyển linh động sang tuyến đường mới</string>
+    <string name="toast_reroute_flexible_updated">Đã cập nhật lộ trình mới theo hướng đi hiện tại</string>
 </resources>
