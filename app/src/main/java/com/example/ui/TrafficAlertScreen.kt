@@ -25,9 +25,11 @@ import com.example.ui.components.AlertSettingsBottomSheet
 import com.example.ui.components.AppSplashOverlay
 import com.example.ui.components.CockpitActionRail
 import com.example.ui.components.DestinationSearchBar
+import com.example.ui.components.GmapCoordinateInputDialog
 import com.example.ui.components.GoogleMapsCompassButton
 import com.example.ui.components.HeadingDirectionBadge
 import com.example.ui.components.LocationPermissionBanner
+import com.example.ui.components.MapZoomControls
 import com.example.ui.components.QcvnSignLegendBottomSheet
 import com.example.ui.components.ReportAlertPointDialog
 import com.example.ui.components.RoutePreviewPanel
@@ -55,6 +57,7 @@ fun TrafficAlertScreen(
     var filterCorridorOnly by rememberSaveable { mutableStateOf(false) }
     var showSettingsSheet by rememberSaveable { mutableStateOf(false) }
     var showReportDialog by rememberSaveable { mutableStateOf(false) }
+    var showGmapCoordDialog by rememberSaveable { mutableStateOf(false) }
     var showSignLegendSheet by rememberSaveable { mutableStateOf(false) }
     var showAboutDialog by rememberSaveable { mutableStateOf(false) }
     var showSplashOverlay by rememberSaveable { mutableStateOf(true) }
@@ -87,6 +90,7 @@ fun TrafficAlertScreen(
             followVehicle = uiState.followVehicle,
             cameraFocusTarget = uiState.cameraFocusTarget,
             cameraBoundsTarget = uiState.cameraBoundsTarget,
+            mapZoomCommand = uiState.mapZoomCommand,
             onSelectRoute = { idx -> viewModel.selectAlternativeRoute(idx) },
             onSelectPoint = { point -> viewModel.selectAlertPoint(point) },
             onMapLongPress = { coord -> viewModel.onMapLongPressed(coord) },
@@ -120,6 +124,7 @@ fun TrafficAlertScreen(
                     instruction = uiState.activeTurnInstruction,
                     navigationPhase = uiState.navigationPhase,
                     destinationName = uiState.activeRoute?.destinationName.orEmpty(),
+                    isRerouting = uiState.isRerouting,
                     isInPipMode = isInPipMode
                 )
             } else if (!isInPipMode) {
@@ -128,10 +133,15 @@ fun TrafficAlertScreen(
                     isSearching = uiState.isSearching,
                     isCalculatingRoute = uiState.isCalculatingRoute,
                     suggestions = uiState.searchSuggestions,
+                    hasCompletedEmptySearch = uiState.hasCompletedEmptySearch,
                     searchErrorRes = uiState.searchErrorRes,
                     onQueryChanged = { viewModel.onSearchQueryChanged(it) },
                     onClearQuery = { viewModel.clearSearchInput() },
-                    onSelectSuggestion = { viewModel.onSelectPlaceSuggestion(it) }
+                    onSelectSuggestion = { viewModel.onSelectPlaceSuggestion(it) },
+                    onOpenGmapCoordDialog = {
+                        viewModel.clearGmapInputError()
+                        showGmapCoordDialog = true
+                    }
                 )
             }
 
@@ -171,6 +181,17 @@ fun TrafficAlertScreen(
                     )
                 }
             }
+        }
+
+        // 2b. On-screen Map Zoom Controls (+ / -) on the unobstructed middle-left edge (hidden in PiP)
+        if (!isInPipMode && uiState.searchSuggestions.isEmpty()) {
+            MapZoomControls(
+                onZoomIn = { viewModel.zoomInMap() },
+                onZoomOut = { viewModel.zoomOutMap() },
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 12.dp)
+            )
         }
 
         // 3. Right Floating Cockpit Action Rail (hidden in PiP)
@@ -367,6 +388,24 @@ fun TrafficAlertScreen(
     if (showSignLegendSheet && !isInPipMode) {
         QcvnSignLegendBottomSheet(
             onDismiss = { showSignLegendSheet = false }
+        )
+    }
+
+    if (showGmapCoordDialog && !isInPipMode) {
+        GmapCoordinateInputDialog(
+            isResolving = uiState.isResolvingGmapInput,
+            errorMessage = uiState.gmapInputError,
+            onClearError = { viewModel.clearGmapInputError() },
+            onSubmit = { rawInput ->
+                viewModel.navigateByGmapInput(
+                    rawInput = rawInput,
+                    onSuccess = { showGmapCoordDialog = false }
+                )
+            },
+            onDismiss = {
+                viewModel.clearGmapInputError()
+                showGmapCoordDialog = false
+            }
         )
     }
 

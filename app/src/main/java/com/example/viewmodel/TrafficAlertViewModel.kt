@@ -24,6 +24,7 @@ import com.example.model.ManeuverKind
 import com.example.model.MapCameraView
 import com.example.model.MapOrientationMode
 import com.example.model.MapThemeStyle
+import com.example.model.MapZoomCommand
 import com.example.model.NavigationPhase
 import com.example.model.NavigationRoute
 import com.example.model.NavigationStep
@@ -67,12 +68,16 @@ data class TrafficAlertUiState(
     val searchQuery: String = "",
     val isSearching: Boolean = false,
     val searchSuggestions: List<PlaceSuggestion> = emptyList(),
+    val hasCompletedEmptySearch: Boolean = false,
     val searchErrorRes: Int? = null,
+    val isResolvingGmapInput: Boolean = false,
+    val gmapInputError: String? = null,
     val pinnedDestination: GeoCoordinate? = null,
     val pinnedDestinationName: String? = null,
     // Multi-Route OSRM & Turn-by-Turn Navigation
     val vehicleProfile: VehicleProfile = VehicleProfile.MOTORBIKE,
     val isCalculatingRoute: Boolean = false,
+    val isRerouting: Boolean = false,
     val alternativeRoutes: List<NavigationRoute> = emptyList(),
     val selectedRouteIndex: Int = 0,
     val navigationPhase: NavigationPhase = NavigationPhase.IDLE,
@@ -82,6 +87,7 @@ data class TrafficAlertUiState(
     val selectedPoint: AlertPoint? = null,
     val cameraFocusTarget: CameraFocusTarget? = null,
     val cameraBoundsTarget: CameraBoundsTarget? = null,
+    val mapZoomCommand: MapZoomCommand? = null,
     val followVehicle: Boolean = true,
     val orientationMode: MapOrientationMode = MapOrientationMode.NORTH_UP,
     val mapBearingDegrees: Float = 0f,
@@ -111,6 +117,7 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
     val uiState: StateFlow<TrafficAlertUiState> = _uiState.asStateFlow()
 
     private var searchJob: Job? = null
+    private var gmapResolveJob: Job? = null
     private var routeJob: Job? = null
     private var simulationJob: Job? = null
     private var overpassJob: Job? = null
@@ -120,6 +127,8 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
     private var lastAlertSpokenKey: String? = null
     private var lastAlertSpokenTimeMs: Long = 0L
     private var hasAppliedInitialOrientation: Boolean = false
+    private var consecutiveOffRouteCount: Int = 0
+    private var lastRerouteTimeMs: Long = 0L
 
     init {
         viewModelScope.launch {
@@ -421,23 +430,46 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
     // ==================== ADDRESS SEARCH (PHOTON / NOMINATIM) ====================
 
     fun onSearchQueryChanged(query: String) {
-        _uiState.update { it.copy(searchQuery = query, searchErrorRes = null) }
+        _uiState.update {
+            it.copy(
+                searchQuery = query,
+                searchErrorRes = null,
+                hasCompletedEmptySearch = false
+            )
+        }
         searchJob?.cancel()
 
         val trimmed = query.trim()
         if (trimmed.length < 2) {
-            _uiState.update { it.copy(isSearching = false, searchSuggestions = emptyList()) }
+            _uiState.update {
+                it.copy(
+                    isSearching = false,
+                    searchSuggestions = emptyList(),
+                    hasCompletedEmptySearch = false
+                )
+            }
             return
         }
 
         searchJob = viewModelScope.launch {
             delay(350L)
-            _uiState.update { it.copy(isSearching = true, searchErrorRes = null) }
+            _uiState.update {
+                it.copy(
+                    isSearching = true,
+                    searchErrorRes = null,
+                    hasCompletedEmptySearch = false
+                )
+            }
             val result = navigationService.searchPlaces(trimmed, _uiState.value.telemetry.coordinate)
             result.fold(
                 onSuccess = { list ->
                     _uiState.update {
-                        it.copy(isSearching = false, searchSuggestions = list, searchErrorRes = null)
+                        it.copy(
+                            isSearching = false,
+                            searchSuggestions = list,
+                            hasCompletedEmptySearch = list.isEmpty(),
+                            searchErrorRes = null
+                        )
                     }
                 },
                 onFailure = {
@@ -445,6 +477,7 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
                         it.copy(
                             isSearching = false,
                             searchSuggestions = emptyList(),
+                            hasCompletedEmptySearch = false,
                             searchErrorRes = R.string.search_error
                         )
                     }
@@ -460,13 +493,20 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
                 searchQuery = "",
                 isSearching = false,
                 searchSuggestions = emptyList(),
+                hasCompletedEmptySearch = false,
                 searchErrorRes = null
             )
         }
     }
 
     fun dismissSearchSuggestions() {
-        _uiState.update { it.copy(searchSuggestions = emptyList(), isSearching = false) }
+        _uiState.update {
+            it.copy(
+                searchSuggestions = emptyList(),
+                hasCompletedEmptySearch = false,
+                isSearching = false
+            )
+        }
     }
 
     fun onSelectPlaceSuggestion(suggestion: PlaceSuggestion) {
@@ -476,11 +516,56 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
                 searchQuery = suggestion.title,
                 isSearching = false,
                 searchSuggestions = emptyList(),
+                hasCompletedEmptySearch = false,
                 searchErrorRes = null,
                 selectedPoint = null
             )
         }
         calculateRoutesTo(destination = suggestion.coordinate, destinationName = suggestion.title)
+    }
+
+    fun clearGmapInputError() {
+        _uiState.update { it.copy(gmapInputError = null) }
+    }
+
+    fun navigateByGmapInput(rawInput: String, onSuccess: () -> Unit) {
+        val context = getApplication<Application>()
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) {
+            _uiState.update {
+                it.copy(gmapInputError = context.getString(R.string.gmap_coord_error_invalid))
+            }
+            return
+        }
+
+        gmapResolveJob?.cancel()
+        gmapResolveJob = viewModelScope.launch {
+            _uiState.update { it.copy(isResolvingGmapInput = true, gmapInputError = null) }
+            val result = navigationService.resolveCoordinateOrGmapLink(trimmed)
+            result.fold(
+                onSuccess = { place ->
+                    _uiState.update {
+                        it.copy(
+                            isResolvingGmapInput = false,
+                            gmapInputError = null,
+                            searchQuery = place.title,
+                            searchSuggestions = emptyList(),
+                            selectedPoint = null
+                        )
+                    }
+                    onSuccess()
+                    calculateRoutesTo(destination = place.coordinate, destinationName = place.title)
+                },
+                onFailure = {
+                    _uiState.update {
+                        it.copy(
+                            isResolvingGmapInput = false,
+                            gmapInputError = context.getString(R.string.gmap_coord_error_invalid)
+                        )
+                    }
+                }
+            )
+        }
     }
 
     fun onMapLongPressed(coordinate: GeoCoordinate) {
@@ -630,11 +715,16 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
-    private fun applyCalculatedRoutes(routes: List<NavigationRoute>, autoStart: Boolean) {
+    private fun applyCalculatedRoutes(
+        routes: List<NavigationRoute>,
+        autoStart: Boolean,
+        isRerouteUpdate: Boolean = false
+    ) {
         if (routes.isEmpty()) return
         val context = getApplication<Application>()
         activeStepIndex = 0
         spokenStepThresholds.clear()
+        consecutiveOffRouteCount = 0
 
         val primary = routes.first()
         val initialInstruction = buildTurnInstruction(primary, _uiState.value.telemetry.coordinate)
@@ -643,6 +733,7 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         _uiState.update {
             it.copy(
                 isCalculatingRoute = false,
+                isRerouting = false,
                 alternativeRoutes = routes,
                 selectedRouteIndex = 0,
                 pinnedDestination = primary.destination,
@@ -669,7 +760,72 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
             )
         }
 
-        emitToast(context.getString(R.string.toast_route_drawn, routes.size, primary.destinationName))
+        if (isRerouteUpdate) {
+            emitToast(context.getString(R.string.toast_reroute_updated))
+            if (_uiState.value.preferences.voiceAlertsEnabled && initialInstruction != null) {
+                val firstStep = primary.steps.getOrNull(1) ?: initialInstruction.currentStep
+                val stepText = OsmNavigationService.formatStepInstruction(
+                    context = context,
+                    step = firstStep,
+                    forSpeech = true
+                )
+                emitVoice(
+                    VoiceAnnouncement(
+                        key = "reroute_done_${System.currentTimeMillis()}",
+                        message = stepText,
+                        priority = 2
+                    )
+                )
+            }
+        } else {
+            emitToast(context.getString(R.string.toast_route_drawn, routes.size, primary.destinationName))
+        }
+    }
+
+    private fun triggerAutoReroute(origin: GeoCoordinate, currentRoute: NavigationRoute) {
+        val now = System.currentTimeMillis()
+        lastRerouteTimeMs = now
+        consecutiveOffRouteCount = 0
+
+        val context = getApplication<Application>()
+        _uiState.update { it.copy(isRerouting = true) }
+
+        val rerouteMessage = context.getString(R.string.tts_off_route_rerouting)
+        emitToast(rerouteMessage)
+        if (_uiState.value.preferences.voiceAlertsEnabled) {
+            emitVoice(
+                VoiceAnnouncement(
+                    key = "off_route_$now",
+                    message = rerouteMessage,
+                    playDangerBeep = false,
+                    priority = 2
+                )
+            )
+        }
+
+        routeJob?.cancel()
+        routeJob = viewModelScope.launch {
+            val result = navigationService.fetchRoutes(
+                origin = origin,
+                destination = currentRoute.destination,
+                destinationName = currentRoute.destinationName,
+                vehicleProfile = _uiState.value.vehicleProfile
+            )
+            result.fold(
+                onSuccess = { rawRoutes ->
+                    val visible = _uiState.value.visibleAlertPoints
+                    val enriched = rawRoutes.map { attachCorridorAlerts(it, visible) }
+                    applyCalculatedRoutes(
+                        routes = enriched,
+                        autoStart = true,
+                        isRerouteUpdate = true
+                    )
+                },
+                onFailure = {
+                    _uiState.update { it.copy(isRerouting = false) }
+                }
+            )
+        }
     }
 
     fun selectAlternativeRoute(index: Int) {
@@ -712,6 +868,7 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         val route = _uiState.value.activeRoute ?: return
         activeStepIndex = 0
         spokenStepThresholds.clear()
+        consecutiveOffRouteCount = 0
 
         val instruction = buildTurnInstruction(route, _uiState.value.telemetry.coordinate)
         val context = getApplication<Application>()
@@ -719,6 +876,7 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         _uiState.update {
             it.copy(
                 navigationPhase = NavigationPhase.NAVIGATING,
+                isRerouting = false,
                 activeTurnInstruction = instruction,
                 followVehicle = true,
                 orientationMode = MapOrientationMode.HEADING_UP,
@@ -753,6 +911,7 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         stopSafetySimulationInternal(resetSpeed = true)
         activeStepIndex = 0
         spokenStepThresholds.clear()
+        consecutiveOffRouteCount = 0
 
         val context = getApplication<Application>()
         _uiState.update {
@@ -764,6 +923,7 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
                 navigationPhase = NavigationPhase.IDLE,
                 activeTurnInstruction = null,
                 isCalculatingRoute = false,
+                isRerouting = false,
                 followVehicle = true
             )
         }
@@ -981,6 +1141,23 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
                 if (emitVoice && turnInstruction != null) {
                     navVoice = evaluateTurnVoiceAnnouncement(turnInstruction)
                 }
+
+                // Automatic off-route detection & live OSRM rerouting during real GPS navigation
+                if (!telemetry.isSimulated && telemetry.hasGpsFix && !state.isRerouting && route.polylinePoints.size >= 2) {
+                    val offRouteDist = distancePointToPolylineMeters(telemetry.coordinate, route.polylinePoints)
+                    if (offRouteDist <= OFF_ROUTE_RESET_METERS) {
+                        consecutiveOffRouteCount = 0
+                    } else {
+                        consecutiveOffRouteCount++
+                        val now = System.currentTimeMillis()
+                        val shouldReroute = (offRouteDist >= OFF_ROUTE_IMMEDIATE_METERS ||
+                            (offRouteDist >= OFF_ROUTE_CONFIRM_METERS && consecutiveOffRouteCount >= 2)) &&
+                            (now - lastRerouteTimeMs >= REROUTE_COOLDOWN_MS)
+                        if (shouldReroute) {
+                            triggerAutoReroute(telemetry.coordinate, route)
+                        }
+                    }
+                }
             }
         }
 
@@ -1187,6 +1364,14 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
+    fun zoomInMap() {
+        _uiState.update { it.copy(mapZoomCommand = MapZoomCommand(delta = 1.0)) }
+    }
+
+    fun zoomOutMap() {
+        _uiState.update { it.copy(mapZoomCommand = MapZoomCommand(delta = -1.0)) }
+    }
+
     fun onMapUserDragged() {
         if (_uiState.value.followVehicle) {
             _uiState.update { it.copy(followVehicle = false) }
@@ -1334,6 +1519,7 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
     override fun onCleared() {
         super.onCleared()
         searchJob?.cancel()
+        gmapResolveJob?.cancel()
         routeJob?.cancel()
         simulationJob?.cancel()
         overpassJob?.cancel()
@@ -1342,6 +1528,10 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
     companion object {
         const val DEFAULT_SPEED_LIMIT_KMH = 60
         private const val CORRIDOR_BUFFER_METERS = 150.0
+        private const val OFF_ROUTE_RESET_METERS = 52.0
+        private const val OFF_ROUTE_CONFIRM_METERS = 65.0
+        private const val OFF_ROUTE_IMMEDIATE_METERS = 90.0
+        private const val REROUTE_COOLDOWN_MS = 8_000L
 
         fun distanceMeters(a: GeoCoordinate, b: GeoCoordinate): Float {
             val result = FloatArray(1)

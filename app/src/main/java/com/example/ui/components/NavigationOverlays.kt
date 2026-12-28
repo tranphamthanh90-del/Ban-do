@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Merge
 import androidx.compose.material.icons.rounded.Navigation
+import androidx.compose.material.icons.rounded.PinDrop
 import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RoundaboutRight
@@ -109,14 +110,17 @@ fun DestinationSearchBar(
     isSearching: Boolean,
     isCalculatingRoute: Boolean,
     suggestions: List<PlaceSuggestion>,
+    hasCompletedEmptySearch: Boolean,
     searchErrorRes: Int?,
     onQueryChanged: (String) -> Unit,
     onClearQuery: () -> Unit,
     onSelectSuggestion: (PlaceSuggestion) -> Unit,
+    onOpenGmapCoordDialog: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val focusManager = LocalFocusManager.current
-    val showDropdown = isSearching || suggestions.isNotEmpty() || searchErrorRes != null
+    val showNoResults = hasCompletedEmptySearch && !isSearching && searchErrorRes == null && suggestions.isEmpty()
+    val showDropdown = isSearching || suggestions.isNotEmpty() || searchErrorRes != null || showNoResults
 
     Column(
         modifier = modifier
@@ -210,6 +214,21 @@ fun DestinationSearchBar(
                             modifier = Modifier.size(20.dp)
                         )
                     }
+                }
+
+                IconButton(
+                    onClick = {
+                        focusManager.clearFocus()
+                        onOpenGmapCoordDialog()
+                    },
+                    modifier = Modifier.testTag("open_gmap_coord_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PinDrop,
+                        contentDescription = stringResource(R.string.gmap_coord_button_cd),
+                        tint = SpeedSafeEmerald,
+                        modifier = Modifier.size(22.dp)
+                    )
                 }
             }
         }
@@ -315,6 +334,43 @@ fun DestinationSearchBar(
                                 }
                             }
                         }
+                        showNoResults -> {
+                            Text(
+                                text = stringResource(R.string.search_no_results),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color.White.copy(alpha = 0.78f),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                focusManager.clearFocus()
+                                onOpenGmapCoordDialog()
+                            }
+                            .background(SpeedSafeEmerald.copy(alpha = 0.12f))
+                            .padding(horizontal = 14.dp, vertical = 11.dp)
+                            .testTag("dropdown_gmap_coord_row"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PinDrop,
+                            contentDescription = null,
+                            tint = SpeedSafeEmerald,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.gmap_coord_open_hint),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = SpeedSafeEmerald,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
 
                     Row(
@@ -328,7 +384,7 @@ fun DestinationSearchBar(
                         Icon(
                             imageVector = Icons.Rounded.TouchApp,
                             contentDescription = null,
-                            tint = SpeedSafeEmerald,
+                            tint = CyanAccent,
                             modifier = Modifier.size(15.dp)
                         )
                         Text(
@@ -350,6 +406,7 @@ fun TurnByTurnBanner(
     instruction: ActiveTurnInstruction?,
     navigationPhase: NavigationPhase,
     destinationName: String,
+    isRerouting: Boolean,
     isInPipMode: Boolean,
     modifier: Modifier = Modifier
 ) {
@@ -452,34 +509,60 @@ fun TurnByTurnBanner(
                     }
                 }
 
-                val nextStep = instruction.nextStep
-                if (!isInPipMode && !isArrived && nextStep != null) {
+                if (isRerouting) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Color.Black.copy(alpha = 0.28f))
-                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                            .background(AlertNoStopAmber.copy(alpha = 0.92f))
+                            .padding(horizontal = 14.dp, vertical = 7.dp)
+                            .testTag("rerouting_status_strip"),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = stringResource(R.string.nav_then_prefix),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.72f)
-                        )
-                        Icon(
-                            imageVector = maneuverIcon(nextStep.kind),
-                            contentDescription = null,
-                            tint = CyanAccent,
-                            modifier = Modifier.size(16.dp)
+                        CircularProgressIndicator(
+                            color = CockpitObsidian,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(15.dp)
                         )
                         Text(
-                            text = OsmNavigationService.formatStepInstruction(context, nextStep),
+                            text = stringResource(R.string.nav_rerouting_banner),
                             style = MaterialTheme.typography.labelMedium,
-                            color = Color.White.copy(alpha = 0.92f),
+                            fontWeight = FontWeight.Bold,
+                            color = CockpitObsidian,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                    }
+                } else {
+                    val nextStep = instruction.nextStep
+                    if (!isInPipMode && !isArrived && nextStep != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color.Black.copy(alpha = 0.28f))
+                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.nav_then_prefix),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.72f)
+                            )
+                            Icon(
+                                imageVector = maneuverIcon(nextStep.kind),
+                                contentDescription = null,
+                                tint = CyanAccent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = OsmNavigationService.formatStepInstruction(context, nextStep),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White.copy(alpha = 0.92f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }

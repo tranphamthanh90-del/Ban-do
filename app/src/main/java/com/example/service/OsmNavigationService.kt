@@ -10,6 +10,8 @@ import com.example.model.NavigationStep
 import com.example.model.PlaceSuggestion
 import com.example.model.VehicleProfile
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -17,9 +19,14 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.net.URLDecoder
+import java.text.Normalizer
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 class OsmNavigationService {
 
@@ -27,11 +34,17 @@ class OsmNavigationService {
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .writeTimeout(12, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
         .build()
 
     /**
-     * Searches Vietnamese places using Photon API (fast autocomplete with Vietnam bbox & bias),
-     * falling back automatically to Nominatim API if Photon returns empty or errors.
+     * Multi-engine Vietnamese place search:
+     * 1. Auto-detects direct coordinates or Google Maps links pasted into the search bar.
+     * 2. Normalizes Vietnamese abbreviations (TP.HCM, Q.1, P.12, Đ., QL...) and queries
+     *    BOTH Nominatim (Vietnam-prioritized) and Photon in parallel, merging & ranking results.
+     * 3. Automatically retries with relaxed street-level query if a specific house/alley number
+     *    (e.g. "123/45A Cộng Hòa") is not indexed in OSM.
      */
     suspend fun searchPlaces(
         query: String,
@@ -40,23 +53,184 @@ class OsmNavigationService {
         val trimmed = query.trim()
         if (trimmed.length < 2) return@withContext Result.success(emptyList())
 
-        val photonResult = runCatching { searchWithPhoton(trimmed, biasCenter) }
-        val photonItems = photonResult.getOrNull().orEmpty()
-        if (photonItems.isNotEmpty()) {
-            return@withContext Result.success(photonItems)
+        // 1. Instant coordinate or Google Maps URL recognition right inside the search box
+        if (looksLikeCoordinateOrGmapLink(trimmed)) {
+            val resolved = resolveCoordinateOrGmapLink(trimmed).getOrNull()
+            if (resolved != null) {
+                return@withContext Result.success(listOf(resolved))
+            }
         }
 
-        runCatching { searchWithNominatim(trimmed) }
+        val normalized = normalizeVietnameseQuery(trimmed)
+        val merged = mutableListOf<PlaceSuggestion>()
+        var anySuccess = false
+
+        coroutineScope {
+            val nominatimDeferred = async {
+                runCatching { searchWithNominatim(normalized, biasCenter) }
+            }
+            val photonDeferred = async {
+                runCatching { searchWithPhoton(normalized, biasCenter) }
+            }
+
+            val nomRes = nominatimDeferred.await()
+            val phoRes = photonDeferred.await()
+
+            nomRes.onSuccess {
+                anySuccess = true
+                merged.addAll(it)
+            }
+            phoRes.onSuccess {
+                anySuccess = true
+                merged.addAll(it)
+            }
+        }
+
+        // 2. If normalized query differed from raw and yielded few results, also query raw string
+        if (merged.size < 2 && !normalized.equals(trimmed, ignoreCase = true)) {
+            runCatching { searchWithNominatim(trimmed, biasCenter) }.onSuccess {
+                anySuccess = true
+                merged.addAll(it)
+            }
+        }
+
+        // 3. Relax Vietnamese house/alley numbers (e.g. "123/45A Lê Văn Sỹ, Q.3" -> "Lê Văn Sỹ, Quận 3")
+        if (merged.isEmpty()) {
+            val relaxed = stripLeadingHouseNumber(normalized)
+            if (relaxed != null && relaxed.length >= 3) {
+                coroutineScope {
+                    val nomRelaxed = async { runCatching { searchWithNominatim(relaxed, biasCenter) } }
+                    val phoRelaxed = async { runCatching { searchWithPhoton(relaxed, biasCenter) } }
+                    nomRelaxed.await().onSuccess { list ->
+                        anySuccess = true
+                        merged.addAll(list.map { it.copy(subtitle = "Gần địa chỉ tìm • ${it.subtitle}") })
+                    }
+                    phoRelaxed.await().onSuccess { list ->
+                        anySuccess = true
+                        merged.addAll(list.map { it.copy(subtitle = "Gần địa chỉ tìm • ${it.subtitle}") })
+                    }
+                }
+            }
+        }
+
+        // 4. Final fallback: strip Vietnamese diacritics if user/OSM mismatch occurred
+        if (merged.isEmpty()) {
+            val ascii = stripAccents(normalized)
+            if (!ascii.equals(normalized, ignoreCase = true)) {
+                runCatching { searchWithPhoton(ascii, biasCenter) }.onSuccess {
+                    anySuccess = true
+                    merged.addAll(it)
+                }
+            }
+        }
+
+        if (!anySuccess && merged.isEmpty()) {
+            return@withContext Result.failure(IOException("Search services unreachable"))
+        }
+
+        val ranked = deduplicateAndRank(merged, normalized, biasCenter)
+        Result.success(ranked.take(8))
+    }
+
+    /**
+     * Resolves Google Maps coordinates or share links into an exact PlaceSuggestion:
+     * - Decimal: "10.776889, 106.700806" or "10.776889 106.700806"
+     * - DMS: "10°46'36.8\"N 106°42'02.9\"E"
+     * - Full Google Maps URLs: "!3dlat!4dlng", "?q=lat,lng", "/@lat,lng"
+     * - Short Google Maps links: "https://maps.app.goo.gl/...", "https://goo.gl/maps/..."
+     */
+    suspend fun resolveCoordinateOrGmapLink(rawInput: String): Result<PlaceSuggestion> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val input = rawInput.trim()
+                if (input.isEmpty()) throw IllegalArgumentException("Empty coordinate input")
+
+                var coordinate = parseDirectCoordinate(input)
+                var extractedPlaceName: String? = extractPlaceNameFromGmapUrl(input)
+
+                // Follow HTTP redirects for short links (maps.app.goo.gl / goo.gl/maps / g.co)
+                if (coordinate == null) {
+                    val urlMatch = URL_REGEX.find(input)?.value
+                    if (urlMatch != null) {
+                        val resolved = resolveUrlForCoordinate(urlMatch)
+                        coordinate = resolved.first
+                        if (extractedPlaceName.isNullOrBlank()) {
+                            extractedPlaceName = resolved.second
+                        }
+                    }
+                }
+
+                // If link only resolved to a place name without coordinates, geocode that name
+                if (coordinate == null && !extractedPlaceName.isNullOrBlank()) {
+                    val geo = searchWithNominatim(
+                        normalizeVietnameseQuery(extractedPlaceName),
+                        GeoCoordinate(10.7769, 106.7009)
+                    ).firstOrNull()
+                    if (geo != null) {
+                        return@runCatching geo
+                    }
+                }
+
+                val finalCoord = coordinate
+                    ?: throw IllegalArgumentException("Could not parse Google Maps coordinate or link")
+
+                val addressLabel = reverseGeocode(finalCoord)
+                val coordText = String.format(Locale.US, "%.6f, %.6f", finalCoord.lat, finalCoord.lng)
+                val title = when {
+                    !extractedPlaceName.isNullOrBlank() -> extractedPlaceName
+                    !addressLabel.isNullOrBlank() -> addressLabel
+                    else -> "Tọa độ Google Maps"
+                }
+                val subtitle = when {
+                    !addressLabel.isNullOrBlank() && addressLabel != title -> "$coordText • $addressLabel"
+                    else -> "Tọa độ GMap • $coordText"
+                }
+
+                PlaceSuggestion(
+                    id = "gmap_${finalCoord.lat}_${finalCoord.lng}",
+                    title = title,
+                    subtitle = subtitle,
+                    coordinate = finalCoord
+                )
+            }
+        }
+
+    private fun resolveUrlForCoordinate(rawUrl: String): Pair<GeoCoordinate?, String?> {
+        val request = Request.Builder()
+            .url(rawUrl)
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+            )
+            .header("Accept", "text/html,application/xhtml+xml,*/*")
+            .get()
+            .build()
+
+        return client.newCall(request).execute().use { response ->
+            val finalUrl = response.request.url.toString()
+            val decodedFinal = runCatching { URLDecoder.decode(finalUrl, "UTF-8") }.getOrDefault(finalUrl)
+            val fromUrl = parseDirectCoordinate(decodedFinal) ?: parseDirectCoordinate(finalUrl)
+            val nameFromUrl = extractPlaceNameFromGmapUrl(decodedFinal)
+            if (fromUrl != null) {
+                return@use Pair(fromUrl, nameFromUrl)
+            }
+
+            // Inspect HTML body for canonical/meta/embed Google Maps coordinates
+            val body = response.body?.string().orEmpty().take(60_000)
+            val decodedBody = body.replace("\\u0026", "&").replace("&amp;", "&")
+            val fromBody = parseDirectCoordinate(decodedBody)
+            val nameFromBody = nameFromUrl ?: extractPlaceNameFromGmapUrl(decodedBody)
+            Pair(fromBody, nameFromBody)
+        }
     }
 
     private fun searchWithPhoton(
         query: String,
         biasCenter: GeoCoordinate
     ): List<PlaceSuggestion> {
-        // Vietnam bounding box: minLon, minLat, maxLon, maxLat
         val url = "https://photon.komoot.io/api/".toHttpUrl().newBuilder()
             .addQueryParameter("q", query)
-            .addQueryParameter("limit", "6")
+            .addQueryParameter("limit", "7")
             .addQueryParameter("bbox", "102.14,8.18,109.47,23.39")
             .addQueryParameter("lat", String.format(Locale.US, "%.5f", biasCenter.lat))
             .addQueryParameter("lon", String.format(Locale.US, "%.5f", biasCenter.lng))
@@ -94,7 +268,7 @@ class OsmNavigationService {
                 .distinct()
             val subtitle = subtitleParts.joinToString(", ").ifEmpty { "Việt Nam" }
 
-            val id = "${props.optString("osm_id", i.toString())}_$lat,$lng"
+            val id = "pho_${props.optString("osm_id", i.toString())}_$lat,$lng"
             results.add(
                 PlaceSuggestion(
                     id = id,
@@ -107,14 +281,31 @@ class OsmNavigationService {
         return results
     }
 
-    private fun searchWithNominatim(query: String): List<PlaceSuggestion> {
+    private fun searchWithNominatim(
+        query: String,
+        biasCenter: GeoCoordinate
+    ): List<PlaceSuggestion> {
+        // Soft viewbox (~45 km around current vehicle) improves local relevance without excluding nationwide results
+        val dLng = 0.45
+        val dLat = 0.40
+        val viewbox = String.format(
+            Locale.US,
+            "%.4f,%.4f,%.4f,%.4f",
+            biasCenter.lng - dLng,
+            biasCenter.lat + dLat,
+            biasCenter.lng + dLng,
+            biasCenter.lat - dLat
+        )
+
         val url = "https://nominatim.openstreetmap.org/search".toHttpUrl().newBuilder()
             .addQueryParameter("q", query)
             .addQueryParameter("format", "json")
             .addQueryParameter("addressdetails", "1")
             .addQueryParameter("countrycodes", "vn")
             .addQueryParameter("accept-language", "vi")
-            .addQueryParameter("limit", "6")
+            .addQueryParameter("dedupe", "1")
+            .addQueryParameter("viewbox", viewbox)
+            .addQueryParameter("limit", "8")
             .build()
 
         val body = executeGet(url.toString())
@@ -126,14 +317,30 @@ class OsmNavigationService {
             val lat = item.optString("lat").toDoubleOrNull() ?: continue
             val lng = item.optString("lon").toDoubleOrNull() ?: continue
             val displayName = item.optString("display_name").trim()
+            val address = item.optJSONObject("address")
+
             val parts = displayName.split(",").map { it.trim() }.filter { it.isNotEmpty() }
-            val title = item.optString("name").trim().ifEmpty { parts.firstOrNull().orEmpty() }
+            val house = address?.optString("house_number").orEmpty().trim()
+            val road = address?.optString("road").orEmpty().trim()
+            val itemName = item.optString("name").trim()
+            val streetCombined = listOf(house, road).filter { it.isNotEmpty() }.joinToString(" ")
+
+            val title = when {
+                itemName.isNotEmpty() -> itemName
+                streetCombined.isNotEmpty() -> streetCombined
+                else -> parts.firstOrNull().orEmpty()
+            }
             if (title.isEmpty()) continue
-            val subtitle = parts.drop(1).take(3).joinToString(", ").ifEmpty { displayName }
+
+            val subtitle = parts
+                .filterNot { it.equals(title, ignoreCase = true) || it.equals("Việt Nam", ignoreCase = true) }
+                .take(4)
+                .joinToString(", ")
+                .ifEmpty { displayName }
 
             results.add(
                 PlaceSuggestion(
-                    id = item.optString("place_id", "${i}_$lat,$lng"),
+                    id = "nom_${item.optString("place_id", "${i}_$lat,$lng")}",
                     title = title,
                     subtitle = subtitle,
                     coordinate = GeoCoordinate(lat = lat, lng = lng)
@@ -143,8 +350,45 @@ class OsmNavigationService {
         return results
     }
 
+    private fun deduplicateAndRank(
+        items: List<PlaceSuggestion>,
+        normalizedQuery: String,
+        biasCenter: GeoCoordinate
+    ): List<PlaceSuggestion> {
+        val queryTokens = stripAccents(normalizedQuery)
+            .lowercase(Locale.ROOT)
+            .split(Regex("[\\s,./-]+"))
+            .filter { it.length >= 2 }
+
+        val deduped = mutableListOf<PlaceSuggestion>()
+        for (candidate in items) {
+            val isDup = deduped.any { existing ->
+                approxDistanceMeters(existing.coordinate, candidate.coordinate) < 85.0 &&
+                    stripAccents(existing.title).equals(stripAccents(candidate.title), ignoreCase = true)
+            }
+            if (!isDup) deduped.add(candidate)
+        }
+
+        return deduped.sortedByDescending { item ->
+            val haystack = stripAccents("${item.title} ${item.subtitle}").lowercase(Locale.ROOT)
+            val titleNorm = stripAccents(item.title).lowercase(Locale.ROOT)
+            var score = 0.0
+            if (queryTokens.isNotEmpty()) {
+                val matched = queryTokens.count { haystack.contains(it) }
+                score += (matched.toDouble() / queryTokens.size) * 60.0
+                if (titleNorm.contains(stripAccents(normalizedQuery).lowercase(Locale.ROOT))) {
+                    score += 25.0
+                }
+            }
+            if (item.id.startsWith("nom_")) score += 8.0
+            val distKm = approxDistanceMeters(biasCenter, item.coordinate) / 1000.0
+            score += (35.0 / (1.0 + distKm / 12.0))
+            score
+        }
+    }
+
     /**
-     * Reverse geocodes a long-pressed map point via Nominatim to show a human-readable Vietnamese address.
+     * Reverse geocodes a coordinate via Nominatim to show a human-readable Vietnamese address.
      */
     suspend fun reverseGeocode(coordinate: GeoCoordinate): String? = withContext(Dispatchers.IO) {
         runCatching {
@@ -369,7 +613,135 @@ class OsmNavigationService {
     }
 
     companion object {
-        private const val USER_AGENT = "MapCanhBaoAndroid/1.0 (OpenStreetMap Traffic Alert App)"
+        private const val USER_AGENT = "MapCanhBaoAndroid/2.1 (OpenStreetMap Traffic Alert App)"
+
+        private val URL_REGEX = Regex("""https?://[^\s<>"]+""", RegexOption.IGNORE_CASE)
+        private val GMAP_3D4D_REGEX = Regex("""!3d(-?\d{1,2}\.\d+)!4d(-?\d{1,3}\.\d+)""")
+        private val GMAP_QUERY_PARAM_REGEX = Regex(
+            """(?:[?&](?:q|query|ll|destination|daddr|center)=)([-+]?\d{1,2}\.\d+)\s*(?:,|%2C)\s*([-+]?\d{1,3}\.\d+)""",
+            RegexOption.IGNORE_CASE
+        )
+        private val GMAP_AT_REGEX = Regex("""(?:/@|/place/|/search/)([-+]?\d{1,2}\.\d+)\s*,\s*([-+]?\d{1,3}\.\d+)""")
+        private val DMS_REGEX = Regex(
+            """(\d{1,2})\s*°\s*(\d{1,2})\s*['′]\s*(\d{1,2}(?:\.\d+)?)\s*["″]?\s*([NSns])\s*[,;\s]+\s*(\d{1,3})\s*°\s*(\d{1,2})\s*['′]\s*(\d{1,2}(?:\.\d+)?)\s*["″]?\s*([EWew])"""
+        )
+        private val DECIMAL_PAIR_REGEX = Regex(
+            """(^|[^\d-])(-?\d{1,2}\.\d{3,})\s*[,;\s]+\s*(-?\d{1,3}\.\d{3,})([^\d]|$)"""
+        )
+        private val GMAP_PLACE_NAME_REGEX = Regex("""/maps/place/([^/@?]+)""", RegexOption.IGNORE_CASE)
+        private val LEADING_HOUSE_NUMBER_REGEX = Regex("""^\s*(?:số\s+)?\d+[A-Za-z]?(?:[/.-]\d+[A-Za-z]?)*\s+""", RegexOption.IGNORE_CASE)
+
+        fun looksLikeCoordinateOrGmapLink(text: String): Boolean {
+            val lower = text.lowercase(Locale.ROOT)
+            if (lower.contains("maps.app.goo.gl") ||
+                lower.contains("goo.gl/maps") ||
+                lower.contains("google.com/maps") ||
+                lower.contains("maps.google.") ||
+                lower.contains("g.co/kgs")
+            ) {
+                return true
+            }
+            return parseDirectCoordinate(text) != null
+        }
+
+        fun parseDirectCoordinate(input: String): GeoCoordinate? {
+            val text = input.trim()
+            if (text.isEmpty()) return null
+
+            // 1. Exact Google Maps pin (!3dlat!4dlng) — highest priority!
+            GMAP_3D4D_REGEX.findAll(text).lastOrNull()?.let { match ->
+                val lat = match.groupValues[1].toDoubleOrNull()
+                val lng = match.groupValues[2].toDoubleOrNull()
+                if (isValidLatLng(lat, lng)) return GeoCoordinate(lat!!, lng!!)
+            }
+
+            // 2. Google Maps query params (?q=lat,lng, ll=lat,lng, destination=lat,lng)
+            GMAP_QUERY_PARAM_REGEX.find(text)?.let { match ->
+                val lat = match.groupValues[1].toDoubleOrNull()
+                val lng = match.groupValues[2].toDoubleOrNull()
+                if (isValidLatLng(lat, lng)) return GeoCoordinate(lat!!, lng!!)
+            }
+
+            // 3. Google Maps camera/place/search path (/@lat,lng)
+            GMAP_AT_REGEX.find(text)?.let { match ->
+                val lat = match.groupValues[1].toDoubleOrNull()
+                val lng = match.groupValues[2].toDoubleOrNull()
+                if (isValidLatLng(lat, lng)) return GeoCoordinate(lat!!, lng!!)
+            }
+
+            // 4. DMS format (e.g. 10°46'36.8"N 106°42'02.9"E)
+            DMS_REGEX.find(text)?.let { m ->
+                val latDeg = m.groupValues[1].toDouble() + m.groupValues[2].toDouble() / 60.0 + m.groupValues[3].toDouble() / 3600.0
+                val latSigned = if (m.groupValues[4].equals("S", ignoreCase = true)) -latDeg else latDeg
+                val lngDeg = m.groupValues[5].toDouble() + m.groupValues[6].toDouble() / 60.0 + m.groupValues[7].toDouble() / 3600.0
+                val lngSigned = if (m.groupValues[8].equals("W", ignoreCase = true)) -lngDeg else lngDeg
+                if (isValidLatLng(latSigned, lngSigned)) return GeoCoordinate(latSigned, lngSigned)
+            }
+
+            // 5. Plain decimal pair (e.g. "10.776889, 106.700806")
+            DECIMAL_PAIR_REGEX.find(text)?.let { match ->
+                val lat = match.groupValues[2].toDoubleOrNull()
+                val lng = match.groupValues[3].toDoubleOrNull()
+                if (isValidLatLng(lat, lng)) return GeoCoordinate(lat!!, lng!!)
+            }
+
+            return null
+        }
+
+        private fun extractPlaceNameFromGmapUrl(text: String): String? {
+            val match = GMAP_PLACE_NAME_REGEX.find(text) ?: return null
+            val raw = match.groupValues[1]
+            val decoded = runCatching { URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
+                .replace('+', ' ')
+                .trim()
+            if (decoded.isEmpty() || parseDirectCoordinate(decoded) != null) return null
+            return decoded
+        }
+
+        private fun isValidLatLng(lat: Double?, lng: Double?): Boolean {
+            if (lat == null || lng == null) return false
+            if (lat.isNaN() || lng.isNaN()) return false
+            if (abs(lat) < 0.0001 && abs(lng) < 0.0001) return false
+            return lat in -90.0..90.0 && lng in -180.0..180.0
+        }
+
+        fun normalizeVietnameseQuery(raw: String): String {
+            var q = raw.trim().replace(Regex("\\s+"), " ")
+            q = q.replace(Regex("""(?i)\b(?:tp\.?\s*hcm|tphcm|hcm)\b"""), "Thành phố Hồ Chí Minh")
+            q = q.replace(Regex("""(?i)\b(?:tp\.?\s*hn|tphn)\b"""), "Hà Nội")
+            q = q.replace(Regex("""(?i)(?:,\s*|\s+)hn\b"""), ", Hà Nội")
+            q = q.replace(Regex("""(?i)(?:,\s*|\s+)sg\b"""), ", Thành phố Hồ Chí Minh")
+            q = q.replace(Regex("""(?i)\bq\.\s*(\d+|[A-Za-zÀ-ỹ]+)"""), "Quận $1")
+            q = q.replace(Regex("""(?i)\bq\s+(\d+)\b"""), "Quận $1")
+            q = q.replace(Regex("""(?i)\bp\.\s*(\d+|[A-Za-zÀ-ỹ]+)"""), "Phường $1")
+            q = q.replace(Regex("""(?i)\bp\s+(\d+)\b"""), "Phường $1")
+            q = q.replace(Regex("""(?i)\bđ\.\s*"""), "Đường ")
+            q = q.replace(Regex("""(?i)\btx\.\s*"""), "Thị xã ")
+            q = q.replace(Regex("""(?i)\btt\.\s*"""), "Thị trấn ")
+            q = q.replace(Regex("""(?i)\btp\.\s*"""), "Thành phố ")
+            q = q.replace(Regex("""(?i)\bql\s*(\d+[a-z]?)\b"""), "Quốc lộ $1")
+            q = q.replace(Regex("""(?i)\bđt\s*(\d+[a-z]?)\b"""), "Đường tỉnh $1")
+            return q.replace(Regex("\\s+"), " ").trim()
+        }
+
+        private fun stripLeadingHouseNumber(query: String): String? {
+            val replaced = query.replaceFirst(LEADING_HOUSE_NUMBER_REGEX, "").trim()
+            return if (replaced.length < query.length && replaced.isNotEmpty()) replaced else null
+        }
+
+        private fun stripAccents(input: String): String {
+            val normalized = Normalizer.normalize(input, Normalizer.Form.NFD)
+            return normalized
+                .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+                .replace('đ', 'd')
+                .replace('Đ', 'D')
+        }
+
+        private fun approxDistanceMeters(a: GeoCoordinate, b: GeoCoordinate): Double {
+            val dLat = (a.lat - b.lat) * 111_320.0
+            val dLng = (a.lng - b.lng) * 111_320.0 * cos(Math.toRadians((a.lat + b.lat) / 2.0))
+            return sqrt(dLat * dLat + dLng * dLng)
+        }
 
         fun formatStepInstruction(
             context: Context,

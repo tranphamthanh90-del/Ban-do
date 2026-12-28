@@ -442,6 +442,11 @@ data class CameraBoundsTarget(
     val requestId: Long = System.nanoTime()
 )
 
+data class MapZoomCommand(
+    val delta: Double,
+    val requestId: Long = System.nanoTime()
+)
+
 data class VoiceAnnouncement(
     val key: String,
     val message: String,

@@ -18,6 +18,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -35,6 +36,7 @@ import com.example.model.CardinalDirection
 import com.example.model.DrivingTelemetry
 import com.example.model.GeoCoordinate
 import com.example.model.MapCameraView
+import com.example.model.MapZoomCommand
 import com.example.model.NavigationPhase
 import com.example.model.NavigationRoute
 import com.example.model.SignMarkerSize
@@ -86,6 +88,7 @@ fun OsmNavigationMap(
     followVehicle: Boolean,
     cameraFocusTarget: CameraFocusTarget?,
     cameraBoundsTarget: CameraBoundsTarget?,
+    mapZoomCommand: MapZoomCommand?,
     onSelectRoute: (Int) -> Unit,
     onSelectPoint: (AlertPoint) -> Unit,
     onMapLongPress: (GeoCoordinate) -> Unit,
@@ -105,6 +108,7 @@ fun OsmNavigationMap(
     val currentOnManualRotate = rememberUpdatedState(onManualMapRotate)
 
     var liveZoomLevel by remember { mutableDoubleStateOf(16.0) }
+    var manualZoomHoldUntilMs by remember { mutableLongStateOf(0L) }
 
     remember(context) {
         val config = Configuration.getInstance()
@@ -209,6 +213,14 @@ fun OsmNavigationMap(
         }
     }
 
+    LaunchedEffect(mapZoomCommand?.requestId) {
+        val cmd = mapZoomCommand ?: return@LaunchedEffect
+        val targetZoom = (mapView.zoomLevelDouble + cmd.delta).coerceIn(4.0, 20.0)
+        manualZoomHoldUntilMs = System.currentTimeMillis() + 12_000L
+        liveZoomLevel = targetZoom
+        mapView.controller.zoomTo(targetZoom, 240L)
+    }
+
     // Vehicle follow + Auto-Zoom by speed + 3D forward look-ahead camera center
     LaunchedEffect(
         telemetry.coordinate,
@@ -228,7 +240,8 @@ fun OsmNavigationMap(
                 telemetry.coordinate
             }
 
-            if (autoZoomBySpeed) {
+            val allowAutoZoom = autoZoomBySpeed && System.currentTimeMillis() >= manualZoomHoldUntilMs
+            if (allowAutoZoom) {
                 val targetZoom = when {
                     telemetry.speedKmh < 25 -> if (mapCameraView == MapCameraView.VIEW_3D) 17.5 else 16.9
                     telemetry.speedKmh <= 55 -> if (mapCameraView == MapCameraView.VIEW_3D) 16.8 else 16.3
