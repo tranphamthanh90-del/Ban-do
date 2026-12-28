@@ -6,6 +6,9 @@ import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RadialGradient
+import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
@@ -25,6 +28,7 @@ import com.example.model.AlertPoint
 import com.example.model.AlertType
 import com.example.model.CameraBoundsTarget
 import com.example.model.CameraFocusTarget
+import com.example.model.CardinalDirection
 import com.example.model.DrivingTelemetry
 import com.example.model.GeoCoordinate
 import com.example.model.NavigationRoute
@@ -43,11 +47,14 @@ import org.osmdroid.views.overlay.Marker
 import org.osmdroid.views.overlay.Polygon
 import org.osmdroid.views.overlay.Polyline
 import org.osmdroid.views.overlay.TilesOverlay
+import org.osmdroid.views.overlay.gestures.RotationGestureOverlay
 import java.io.File
+import kotlin.math.abs
 
 @Composable
 fun OsmNavigationMap(
     telemetry: DrivingTelemetry,
+    mapBearingDegrees: Float,
     alertPoints: List<AlertPoint>,
     activeRoute: NavigationRoute?,
     pinnedDestination: GeoCoordinate?,
@@ -61,6 +68,7 @@ fun OsmNavigationMap(
     onMapLongPress: (GeoCoordinate) -> Unit,
     onMapSingleTap: () -> Unit,
     onUserDragMap: () -> Unit,
+    onManualMapRotate: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -70,6 +78,7 @@ fun OsmNavigationMap(
     val currentOnSingleTap = rememberUpdatedState(onMapSingleTap)
     val currentOnUserDrag = rememberUpdatedState(onUserDragMap)
     val currentOnSelectPoint = rememberUpdatedState(onSelectPoint)
+    val currentOnManualRotate = rememberUpdatedState(onManualMapRotate)
 
     remember(context) {
         val config = Configuration.getInstance()
@@ -115,6 +124,18 @@ fun OsmNavigationMap(
 
                 override fun onZoom(event: ZoomEvent?): Boolean = false
             })
+        }
+    }
+
+    val rotationGestureOverlay = remember(mapView) {
+        object : RotationGestureOverlay(mapView) {
+            override fun onRotate(deltaAngle: Float) {
+                super.onRotate(deltaAngle)
+                val bearing = CardinalDirection.normalizeBearing(-mapView.mapOrientation)
+                currentOnManualRotate.value(bearing)
+            }
+        }.apply {
+            isEnabled = true
         }
     }
 
@@ -165,7 +186,7 @@ fun OsmNavigationMap(
     }
 
     val pinCache = remember(context) { mutableMapOf<String, Drawable>() }
-    val vehicleDrawable = remember(context) { createVehiclePuckDrawable(context) }
+    val vehicleBeamDrawable = remember(context) { createVehicleBeamPuckDrawable(context) }
     val destinationDrawable = remember(context) { createDestinationPinDrawable(context) }
 
     AndroidView(
@@ -176,9 +197,18 @@ fun OsmNavigationMap(
                 if (darkMapEnabled) TilesOverlay.INVERT_COLORS else null
             )
 
+            // Sync map rotation smoothly (osmdroid uses counter-clockwise orientation)
+            val targetOrientation = -CardinalDirection.normalizeBearing(mapBearingDegrees)
+            val currentOrientation = view.mapOrientation
+            val angleDiff = abs(((targetOrientation - currentOrientation + 540f) % 360f) - 180f)
+            if (angleDiff > 0.5f) {
+                view.setMapOrientation(targetOrientation)
+            }
+
             view.overlays.clear()
-            // 0. Base gesture overlay for long-press destination pinning
+            // 0. Base gesture overlays (long-press pin + two-finger rotation)
             view.overlays.add(mapEventsOverlay)
+            view.overlays.add(rotationGestureOverlay)
 
             val corridorIds = activeRoute?.corridorAlertIds.orEmpty()
             val hasRoute = activeRoute != null
@@ -219,7 +249,7 @@ fun OsmNavigationMap(
                 view.overlays.add(circle)
             }
 
-            // 2. OSRM Real Route Polyline (outer dark casing + bright electric blue + cyan core)
+            // 2. OSRM Real Route Polyline
             if (activeRoute != null && activeRoute.polylinePoints.size >= 2) {
                 val geoPts = activeRoute.polylinePoints.map { GeoPoint(it.lat, it.lng) }
 
@@ -290,12 +320,14 @@ fun OsmNavigationMap(
                 view.overlays.add(destMarker)
             }
 
-            // 5. Live Vehicle Position & Heading Puck
+            // 5. Live Vehicle Position Puck + Blue Directional Heading Beam Cone
             val vehicleMarker = Marker(view).apply {
                 position = GeoPoint(telemetry.coordinate.lat, telemetry.coordinate.lng)
                 setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
-                icon = vehicleDrawable
-                rotation = -telemetry.bearing
+                icon = vehicleBeamDrawable
+                isFlat = true
+                // Flat marker rotates with the map canvas; -bearing aligns forward beam to compass bearing
+                rotation = -CardinalDirection.normalizeBearing(telemetry.bearing)
                 setInfoWindow(null)
             }
             view.overlays.add(vehicleMarker)
@@ -416,37 +448,65 @@ private fun createDestinationPinDrawable(context: Context): Drawable {
     return BitmapDrawable(context.resources, bitmap)
 }
 
-private fun createVehiclePuckDrawable(context: Context): Drawable {
+/**
+ * Draws the Google Maps-style blue directional heading beam cone (64-degree fan)
+ * radiating upward (0° forward) around the vehicle position puck.
+ */
+private fun createVehicleBeamPuckDrawable(context: Context): Drawable {
     val density = context.resources.displayMetrics.density
-    val size = (42 * density).toInt()
+    val size = (116 * density).toInt()
     val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
     val cx = size / 2f
     val cy = size / 2f
 
+    // 1. Translucent electric-blue directional viewing beam cone (centered at -90° = straight up)
+    val beamRadius = 54f * density
+    val beamRect = RectF(cx - beamRadius, cy - beamRadius, cx + beamRadius, cy + beamRadius)
+    val beamPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        shader = RadialGradient(
+            cx,
+            cy,
+            beamRadius,
+            intArrayOf(
+                AndroidColor.argb(175, 41, 151, 255),
+                AndroidColor.argb(95, 0, 229, 255),
+                AndroidColor.argb(0, 0, 229, 255)
+            ),
+            floatArrayOf(0.15f, 0.58f, 1.0f),
+            Shader.TileMode.CLAMP
+        )
+    }
+    canvas.drawArc(beamRect, -124f, 68f, true, beamPaint)
+
+    // 2. Soft accuracy halo
     val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = AndroidColor.argb(72, 0, 229, 255)
+        color = AndroidColor.argb(56, 41, 151, 255)
         style = Paint.Style.FILL
     }
-    canvas.drawCircle(cx, cy, 19f * density, haloPaint)
+    canvas.drawCircle(cx, cy, 20f * density, haloPaint)
 
+    // 3. Crisp white outer ring
     val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = AndroidColor.WHITE
         style = Paint.Style.FILL
     }
     canvas.drawCircle(cx, cy, 12.5f * density, ringPaint)
 
+    // 4. Inner Google-blue navigation core
     val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = AndroidColor.parseColor("#0284C7")
+        color = AndroidColor.parseColor("#1A73E8")
         style = Paint.Style.FILL
     }
-    canvas.drawCircle(cx, cy, 9.8f * density, corePaint)
+    canvas.drawCircle(cx, cy, 9.6f * density, corePaint)
 
+    // 5. Crisp forward directional chevron
     val arrow = Path().apply {
-        moveTo(cx, cy - 6.8f * density)
-        lineTo(cx + 5.2f * density, cy + 4.8f * density)
-        lineTo(cx, cy + 2.2f * density)
-        lineTo(cx - 5.2f * density, cy + 4.8f * density)
+        moveTo(cx, cy - 6.6f * density)
+        lineTo(cx + 5.0f * density, cy + 4.4f * density)
+        lineTo(cx, cy + 1.8f * density)
+        lineTo(cx - 5.0f * density, cy + 4.4f * density)
         close()
     }
     val arrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

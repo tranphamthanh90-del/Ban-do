@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.Radar
@@ -279,9 +280,12 @@ fun AlertPointsBottomSheet(
 @Composable
 fun AlertSettingsBottomSheet(
     preferences: AlertPreferences,
+    hasHardwareCompass: Boolean,
+    compassSensorEnabled: Boolean,
     onVoiceChanged: (Boolean) -> Unit,
     onAutoPipChanged: (Boolean) -> Unit,
     onDarkMapChanged: (Boolean) -> Unit,
+    onCompassSensorChanged: (Boolean) -> Unit,
     onRadiusMultiplierChanged: (Float) -> Unit,
     onToggleAlertType: (AlertType) -> Unit,
     onDismiss: () -> Unit
@@ -333,6 +337,21 @@ fun AlertSettingsBottomSheet(
                 checked = preferences.darkMapEnabled,
                 onCheckedChange = onDarkMapChanged,
                 testTag = "setting_dark_map_switch"
+            )
+
+            SettingSwitchRow(
+                icon = Icons.Rounded.Explore,
+                title = stringResource(R.string.settings_compass_title),
+                subtitle = stringResource(
+                    if (hasHardwareCompass) {
+                        R.string.compass_sensor_ready
+                    } else {
+                        R.string.compass_sensor_unavailable
+                    }
+                ),
+                checked = compassSensorEnabled && hasHardwareCompass,
+                onCheckedChange = { if (hasHardwareCompass) onCompassSensorChanged(it) },
+                testTag = "setting_compass_switch"
             )
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outline)

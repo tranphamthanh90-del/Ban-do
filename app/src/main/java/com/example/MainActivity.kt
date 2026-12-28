@@ -17,6 +17,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.service.CompassSensorTracker
 import com.example.service.GpsLocationTracker
 import com.example.service.VoiceAlertManager
 import com.example.ui.TrafficAlertScreen
@@ -28,6 +29,7 @@ class MainActivity : ComponentActivity() {
     private val viewModel: TrafficAlertViewModel by viewModels()
     private lateinit var voiceAlertManager: VoiceAlertManager
     private lateinit var gpsLocationTracker: GpsLocationTracker
+    private lateinit var compassSensorTracker: CompassSensorTracker
 
     private val isInPipModeState = mutableStateOf(false)
 
@@ -37,6 +39,8 @@ class MainActivity : ComponentActivity() {
 
         voiceAlertManager = VoiceAlertManager(this)
         gpsLocationTracker = GpsLocationTracker(this)
+        compassSensorTracker = CompassSensorTracker(this)
+        viewModel.onHardwareCompassAvailability(compassSensorTracker.hasHardwareCompass)
         isInPipModeState.value =
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
 
@@ -71,6 +75,15 @@ class MainActivity : ComponentActivity() {
                 if (uiState.hasLocationPermission) {
                     gpsLocationTracker.locationUpdates().collect { location ->
                         viewModel.onRealLocationUpdate(location)
+                    }
+                }
+            }
+
+            // Collect hardware compass sensor updates when available and enabled
+            LaunchedEffect(uiState.compassSensorEnabled, uiState.hasHardwareCompass) {
+                if (uiState.compassSensorEnabled && uiState.hasHardwareCompass) {
+                    compassSensorTracker.headingUpdates().collect { headingDegrees ->
+                        viewModel.onHardwareCompassHeading(headingDegrees)
                     }
                 }
             }

@@ -118,4 +118,40 @@
     <string name="settings_filter_section">Loại điểm cảnh báo hiển thị</string>
     <string name="settings_map_source_title">Bản đồ &amp; Dẫn đường miễn phí</string>
     <string name="settings_map_source_osm_hint">Hoạt động hoàn toàn miễn phí với OpenStreetMap, Photon/Nominatim và OSRM Routing — không cần Google API Key.</string>
+
+    <!-- Compass & 8 Cardinal Directions -->
+    <string name="dir_north">Bắc</string>
+    <string name="dir_north_east">Đông Bắc</string>
+    <string name="dir_east">Đông</string>
+    <string name="dir_south_east">Đông Nam</string>
+    <string name="dir_south">Nam</string>
+    <string name="dir_south_west">Tây Nam</string>
+    <string name="dir_west">Tây</string>
+    <string name="dir_north_west">Tây Bắc</string>
+
+    <string name="dir_short_n">B</string>
+    <string name="dir_short_ne">ĐB</string>
+    <string name="dir_short_e">Đ</string>
+    <string name="dir_short_se">ĐN</string>
+    <string name="dir_short_s">N</string>
+    <string name="dir_short_sw">TN</string>
+    <string name="dir_short_w">T</string>
+    <string name="dir_short_nw">TB</string>
+
+    <string name="heading_badge_full">Hướng %1$s • %2$d°</string>
+    <string name="heading_badge_pip">%1$s %2$d°</string>
+    <string name="compass_button_cd_north_up">La bàn đang ở chế độ Cố định hướng Bắc. Chạm để xoay theo hướng xe.</string>
+    <string name="compass_button_cd_heading_up">La bàn đang xoay theo hướng xe. Chạm để cố định hướng Bắc.</string>
+    <string name="toast_compass_north_up">Cố định hướng Bắc (North-Up)</string>
+    <string name="toast_compass_heading_up">Xoay theo hướng xe (Heading-Up)</string>
+    <string name="compass_sensor_ready">Cảm biến la bàn đang bật</string>
+    <string name="compass_sensor_unavailable">Không có cảm biến từ trường — tự dùng hướng GPS khi chạy trên 5 km/h</string>
+    <string name="compass_sensor_enable_prompt">Chạm để bật cảm biến la bàn</string>
+    <string name="settings_compass_title">Cảm biến la bàn điện thoại</string>
+
+    <!-- Directional Turn-by-Turn Instructions -->
+    <string name="maneuver_depart_cardinal_road">Đi về hướng %1$s %2$s trên %3$s</string>
+    <string name="maneuver_depart_cardinal_only">Đi về hướng %1$s %2$s</string>
+    <string name="maneuver_turn_cardinal_road">%1$s về hướng %2$s vào %3$s</string>
+    <string name="maneuver_turn_cardinal_only">%1$s về hướng %2$s</string>
 </resources>

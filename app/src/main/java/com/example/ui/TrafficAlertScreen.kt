@@ -23,6 +23,8 @@ import com.example.ui.components.AlertPointsBottomSheet
 import com.example.ui.components.AlertSettingsBottomSheet
 import com.example.ui.components.CockpitActionRail
 import com.example.ui.components.DestinationSearchBar
+import com.example.ui.components.GoogleMapsCompassButton
+import com.example.ui.components.HeadingDirectionBadge
 import com.example.ui.components.LocationPermissionBanner
 import com.example.ui.components.RoutePreviewPanel
 import com.example.ui.components.SelectedPointCallout
@@ -53,9 +55,10 @@ fun TrafficAlertScreen(
         uiState.activeRoute != null
 
     Box(modifier = modifier.fillMaxSize()) {
-        // 1. Full-bleed OpenStreetMap Interactive Canvas (free, zero API key, long-press to pin)
+        // 1. Full-bleed OpenStreetMap Interactive Canvas with rotation & blue directional beam
         OsmNavigationMap(
             telemetry = uiState.telemetry,
+            mapBearingDegrees = uiState.mapBearingDegrees,
             alertPoints = uiState.visibleAlertPoints,
             activeRoute = uiState.activeRoute,
             pinnedDestination = uiState.pinnedDestination,
@@ -74,10 +77,12 @@ fun TrafficAlertScreen(
                 }
             },
             onUserDragMap = { viewModel.onMapUserDragged() },
+            onManualMapRotate = { bearing -> viewModel.onMapManualRotation(bearing) },
             modifier = Modifier.fillMaxSize()
         )
 
         // 2. Top Stack: Search Bar OR Turn-by-Turn Banner + Status Bar + Active Speed/Camera Alert
+        //    + Top-Right Google Maps Compass Button aligned neatly below the top bar
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -130,6 +135,20 @@ fun TrafficAlertScreen(
                     onRequestPermission = onRequestLocationPermission
                 )
             }
+
+            // Google Maps-style Compass button at top-right of the open map viewport
+            if (!isInPipMode && uiState.searchSuggestions.isEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    GoogleMapsCompassButton(
+                        mapBearingDegrees = uiState.mapBearingDegrees,
+                        orientationMode = uiState.orientationMode,
+                        onClick = { viewModel.toggleCompassMode() }
+                    )
+                }
+            }
         }
 
         // 3. Right Floating Cockpit Action Rail (above bottom navigation panel, hidden in PiP)
@@ -161,7 +180,8 @@ fun TrafficAlertScreen(
             )
         }
 
-        // 4. Bottom HUD Stack: Selected Point Callout, Speedometer, Route Preview / Active Nav Bar
+        // 4. Bottom HUD Stack: Selected Point Callout, Speedometer + 8-Direction Heading Badge,
+        //    Route Preview / Active Nav Bar
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
@@ -183,16 +203,23 @@ fun TrafficAlertScreen(
                 )
             }
 
-            // Speedometer stays cleanly visible at bottom-left (including in PiP)
+            // Speedometer + Vietnamese 8-Direction Cardinal Heading Badge (persisted in PiP too!)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Start
+                horizontalArrangement = Arrangement.spacedBy(if (isInPipMode) 6.dp else 8.dp),
+                verticalAlignment = Alignment.Bottom
             ) {
                 SpeedometerHudCluster(
                     speedKmh = uiState.telemetry.speedKmh,
                     speedLimitKmh = uiState.currentSpeedLimitKmh,
                     isOverspeeding = uiState.isOverspeeding,
                     isInPipMode = isInPipMode
+                )
+
+                HeadingDirectionBadge(
+                    bearingDegrees = uiState.telemetry.bearing,
+                    isInPipMode = isInPipMode,
+                    onClick = { viewModel.toggleCompassMode() }
                 )
             }
 
@@ -239,9 +266,12 @@ fun TrafficAlertScreen(
     if (showSettingsSheet && !isInPipMode) {
         AlertSettingsBottomSheet(
             preferences = uiState.preferences,
+            hasHardwareCompass = uiState.hasHardwareCompass,
+            compassSensorEnabled = uiState.compassSensorEnabled,
             onVoiceChanged = { viewModel.setVoiceAlertsEnabled(it) },
             onAutoPipChanged = { viewModel.setAutoPipEnabled(it) },
             onDarkMapChanged = { viewModel.setDarkMapEnabled(it) },
+            onCompassSensorChanged = { viewModel.setCompassSensorEnabled(it) },
             onRadiusMultiplierChanged = { viewModel.setRadiusMultiplier(it) },
             onToggleAlertType = { viewModel.toggleAlertType(it) },
             onDismiss = { showSettingsSheet = false }

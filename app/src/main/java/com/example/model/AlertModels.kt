@@ -67,7 +67,8 @@ data class NavigationStep(
     val exitNumber: Int? = null,
     val distanceMeters: Double,
     val durationSeconds: Double,
-    val maneuverLocation: GeoCoordinate
+    val maneuverLocation: GeoCoordinate,
+    val bearingAfterDegrees: Float? = null
 )
 
 data class NavigationRoute(

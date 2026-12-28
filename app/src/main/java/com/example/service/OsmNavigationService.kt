@@ -2,6 +2,7 @@ package com.example.service
 
 import android.content.Context
 import com.example.R
+import com.example.model.CardinalDirection
 import com.example.model.GeoCoordinate
 import com.example.model.ManeuverKind
 import com.example.model.NavigationRoute
@@ -253,6 +254,16 @@ class OsmNavigationService {
                         val locArr = maneuver.getJSONArray("location")
                         val roadName = stepObj.optString("name").trim()
                             .ifEmpty { stepObj.optString("ref").trim() }
+                        val rawBearingAfter = if (maneuver.has("bearing_after")) {
+                            maneuver.optDouble("bearing_after", Double.NaN)
+                        } else {
+                            Double.NaN
+                        }
+                        val bearingAfter = if (!rawBearingAfter.isNaN()) {
+                            CardinalDirection.normalizeBearing(rawBearingAfter.toFloat())
+                        } else {
+                            null
+                        }
 
                         steps.add(
                             NavigationStep(
@@ -265,10 +276,25 @@ class OsmNavigationService {
                                 maneuverLocation = GeoCoordinate(
                                     lat = locArr.getDouble(1),
                                     lng = locArr.getDouble(0)
-                                )
+                                ),
+                                bearingAfterDegrees = bearingAfter
                             )
                         )
                     }
+                }
+            }
+
+            // Fill any missing bearingAfterDegrees from the next maneuver/polyline segment
+            val enrichedSteps = steps.mapIndexed { idx, step ->
+                if (step.bearingAfterDegrees != null || step.kind == ManeuverKind.ARRIVE) {
+                    step
+                } else {
+                    val nextLoc = steps.getOrNull(idx + 1)?.maneuverLocation
+                        ?: polylinePoints.getOrNull(1)
+                    val computed = nextLoc?.let {
+                        CardinalDirection.computeBearing(step.maneuverLocation, it)
+                    }
+                    step.copy(bearingAfterDegrees = computed)
                 }
             }
 
@@ -277,7 +303,7 @@ class OsmNavigationService {
                 destination = destination,
                 vehicleProfile = vehicleProfile,
                 polylinePoints = polylinePoints,
-                steps = steps,
+                steps = enrichedSteps,
                 totalDistanceMeters = totalDistance,
                 totalDurationSeconds = calibratedDuration
             )
@@ -322,14 +348,49 @@ class OsmNavigationService {
     companion object {
         private const val USER_AGENT = "MapCanhBaoAndroid/1.0 (OpenStreetMap Traffic Alert App)"
 
-        fun formatStepInstruction(context: Context, step: NavigationStep): String {
-            val baseAction = when (step.kind) {
-                ManeuverKind.DEPART -> if (step.roadName.isNotBlank()) {
-                    return context.getString(R.string.maneuver_depart, step.roadName)
-                } else {
-                    return context.getString(R.string.maneuver_depart_generic)
+        fun formatStepInstruction(
+            context: Context,
+            step: NavigationStep,
+            forSpeech: Boolean = false
+        ): String {
+            val cardinalName = step.bearingAfterDegrees?.let { bearing ->
+                context.getString(CardinalDirection.fromBearing(bearing).fullNameRes)
+            }
+
+            if (step.kind == ManeuverKind.ARRIVE) {
+                return context.getString(R.string.maneuver_arrive)
+            }
+
+            if (step.kind == ManeuverKind.DEPART) {
+                if (cardinalName != null) {
+                    val distLabel = if (forSpeech) {
+                        formatSpokenDistance(step.distanceMeters.roundToInt())
+                    } else {
+                        formatDistance(context, step.distanceMeters)
+                    }
+                    return if (step.roadName.isNotBlank()) {
+                        context.getString(
+                            R.string.maneuver_depart_cardinal_road,
+                            cardinalName,
+                            distLabel,
+                            step.roadName
+                        )
+                    } else {
+                        context.getString(
+                            R.string.maneuver_depart_cardinal_only,
+                            cardinalName,
+                            distLabel
+                        )
+                    }
                 }
-                ManeuverKind.ARRIVE -> return context.getString(R.string.maneuver_arrive)
+                return if (step.roadName.isNotBlank()) {
+                    context.getString(R.string.maneuver_depart, step.roadName)
+                } else {
+                    context.getString(R.string.maneuver_depart_generic)
+                }
+            }
+
+            val baseAction = when (step.kind) {
                 ManeuverKind.TURN_LEFT -> context.getString(R.string.maneuver_turn_left)
                 ManeuverKind.TURN_RIGHT -> context.getString(R.string.maneuver_turn_right)
                 ManeuverKind.SLIGHT_LEFT -> context.getString(R.string.maneuver_slight_left)
@@ -344,12 +405,27 @@ class OsmNavigationService {
                 } else {
                     context.getString(R.string.maneuver_roundabout_generic)
                 }
+                ManeuverKind.DEPART, ManeuverKind.ARRIVE -> ""
             }
 
-            return if (step.roadName.isNotBlank()) {
-                context.getString(R.string.maneuver_onto_road, baseAction, step.roadName)
-            } else {
-                baseAction
+            val includeCardinal = cardinalName != null && step.kind != ManeuverKind.UTURN
+            return when {
+                includeCardinal && step.roadName.isNotBlank() ->
+                    context.getString(
+                        R.string.maneuver_turn_cardinal_road,
+                        baseAction,
+                        cardinalName,
+                        step.roadName
+                    )
+                includeCardinal ->
+                    context.getString(
+                        R.string.maneuver_turn_cardinal_only,
+                        baseAction,
+                        cardinalName
+                    )
+                step.roadName.isNotBlank() ->
+                    context.getString(R.string.maneuver_onto_road, baseAction, step.roadName)
+                else -> baseAction
             }
         }
 

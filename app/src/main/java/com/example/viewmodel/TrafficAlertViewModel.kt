@@ -14,9 +14,11 @@ import com.example.model.AlertPreferences
 import com.example.model.AlertType
 import com.example.model.CameraBoundsTarget
 import com.example.model.CameraFocusTarget
+import com.example.model.CardinalDirection
 import com.example.model.DrivingTelemetry
 import com.example.model.GeoCoordinate
 import com.example.model.ManeuverKind
+import com.example.model.MapOrientationMode
 import com.example.model.NavigationPhase
 import com.example.model.NavigationRoute
 import com.example.model.NavigationStep
@@ -67,6 +69,10 @@ data class TrafficAlertUiState(
     val cameraFocusTarget: CameraFocusTarget? = null,
     val cameraBoundsTarget: CameraBoundsTarget? = null,
     val followVehicle: Boolean = true,
+    val orientationMode: MapOrientationMode = MapOrientationMode.NORTH_UP,
+    val mapBearingDegrees: Float = 0f,
+    val hasHardwareCompass: Boolean = false,
+    val compassSensorEnabled: Boolean = true,
     val hasLocationPermission: Boolean = false,
     val pendingVoiceAnnouncement: VoiceAnnouncement? = null,
     val pendingToastMessage: String? = null
@@ -123,7 +129,13 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         if (_uiState.value.telemetry.isSimulated) return
 
         val speedKmh = (location.speed * 3.6f).toInt().coerceAtLeast(0)
-        val bearing = if (location.hasBearing()) location.bearing else _uiState.value.telemetry.bearing
+        // Use GPS course bearing automatically when vehicle speed > 5 km/h;
+        // when slow/stationary, keep hardware compass bearing.
+        val bearing = if (speedKmh > 5 && location.hasBearing()) {
+            CardinalDirection.normalizeBearing(location.bearing)
+        } else {
+            _uiState.value.telemetry.bearing
+        }
         val telemetry = DrivingTelemetry(
             coordinate = GeoCoordinate(location.latitude, location.longitude),
             speedKmh = speedKmh,
@@ -132,6 +144,78 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
             isSimulated = false
         )
         evaluateTelemetry(telemetry, emitVoice = true)
+    }
+
+    // ==================== COMPASS SENSOR & ORIENTATION MODES ====================
+
+    fun onHardwareCompassAvailability(available: Boolean) {
+        _uiState.update { it.copy(hasHardwareCompass = available) }
+    }
+
+    fun setCompassSensorEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(compassSensorEnabled = enabled) }
+    }
+
+    fun onHardwareCompassHeading(degrees: Float) {
+        val state = _uiState.value
+        if (!state.compassSensorEnabled) return
+        if (state.telemetry.isSimulated) return
+        // When driving faster than 5 km/h, GPS course bearing takes precedence over magnetic compass
+        if (state.telemetry.hasGpsFix && state.telemetry.speedKmh > 5) return
+
+        val normalized = CardinalDirection.normalizeBearing(degrees)
+        _uiState.update { current ->
+            current.copy(
+                telemetry = current.telemetry.copy(bearing = normalized),
+                mapBearingDegrees = if (current.orientationMode == MapOrientationMode.HEADING_UP) {
+                    normalized
+                } else {
+                    current.mapBearingDegrees
+                }
+            )
+        }
+    }
+
+    fun toggleCompassMode() {
+        val state = _uiState.value
+        val context = getApplication<Application>()
+        val isTiltedNorthUp = state.orientationMode == MapOrientationMode.NORTH_UP &&
+            kotlin.math.abs(state.mapBearingDegrees) > 2f &&
+            kotlin.math.abs(state.mapBearingDegrees - 360f) > 2f
+
+        if (state.orientationMode == MapOrientationMode.HEADING_UP || isTiltedNorthUp) {
+            _uiState.update {
+                it.copy(
+                    orientationMode = MapOrientationMode.NORTH_UP,
+                    mapBearingDegrees = 0f
+                )
+            }
+            emitToast(context.getString(R.string.toast_compass_north_up))
+        } else {
+            _uiState.update {
+                it.copy(
+                    orientationMode = MapOrientationMode.HEADING_UP,
+                    followVehicle = true,
+                    mapBearingDegrees = it.telemetry.bearing,
+                    cameraFocusTarget = CameraFocusTarget(
+                        coordinate = it.telemetry.coordinate,
+                        zoom = 17.2f,
+                        bearing = it.telemetry.bearing
+                    )
+                )
+            }
+            emitToast(context.getString(R.string.toast_compass_heading_up))
+        }
+    }
+
+    fun onMapManualRotation(mapBearingDegrees: Float) {
+        val normalized = CardinalDirection.normalizeBearing(mapBearingDegrees)
+        _uiState.update { current ->
+            current.copy(
+                orientationMode = MapOrientationMode.NORTH_UP,
+                mapBearingDegrees = normalized
+            )
+        }
     }
 
     // ==================== ADDRESS SEARCH (PHOTON / NOMINATIM) ====================
@@ -379,6 +463,8 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
                 navigationPhase = NavigationPhase.NAVIGATING,
                 activeTurnInstruction = instruction,
                 followVehicle = true,
+                orientationMode = MapOrientationMode.HEADING_UP,
+                mapBearingDegrees = it.telemetry.bearing,
                 selectedPoint = null,
                 cameraFocusTarget = CameraFocusTarget(
                     coordinate = it.telemetry.coordinate,
@@ -389,7 +475,11 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         }
 
         if (_uiState.value.preferences.voiceAlertsEnabled && instruction != null) {
-            val stepText = OsmNavigationService.formatStepInstruction(context, instruction.currentStep)
+            val stepText = OsmNavigationService.formatStepInstruction(
+                context = context,
+                step = instruction.currentStep,
+                forSpeech = true
+            )
             val distText = OsmNavigationService.formatSpokenDistance(instruction.distanceToManeuverMeters)
             val msg = if (instruction.currentStep.kind == ManeuverKind.DEPART) {
                 stepText
@@ -470,8 +560,21 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
             it.copy(
                 navigationPhase = NavigationPhase.NAVIGATING,
                 followVehicle = true,
+                orientationMode = MapOrientationMode.HEADING_UP,
                 selectedPoint = null
             )
+        }
+
+        // Speak the initial cardinal-direction departure instruction when simulation starts
+        val initialStep = route.steps.firstOrNull()
+        if (_uiState.value.preferences.voiceAlertsEnabled && initialStep != null) {
+            val context = getApplication<Application>()
+            val departText = OsmNavigationService.formatStepInstruction(
+                context = context,
+                step = initialStep,
+                forSpeech = true
+            )
+            emitVoice(VoiceAnnouncement(key = "sim_depart_${route.destinationName}", message = departText, priority = 1))
         }
 
         simulationJob = viewModelScope.launch {
@@ -645,8 +748,14 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         }
 
         _uiState.update { current ->
+            val updatedMapBearing = if (current.orientationMode == MapOrientationMode.HEADING_UP) {
+                telemetry.bearing
+            } else {
+                current.mapBearingDegrees
+            }
             current.copy(
                 telemetry = telemetry,
+                mapBearingDegrees = updatedMapBearing,
                 currentSpeedLimitKmh = newSpeedLimit,
                 activeAlert = activeAlert,
                 isOverspeeding = overspeeding,
@@ -734,7 +843,11 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
         if (!spokenStepThresholds.add(token)) return null
 
         val context = getApplication<Application>()
-        val instructionText = OsmNavigationService.formatStepInstruction(context, step)
+        val instructionText = OsmNavigationService.formatStepInstruction(
+            context = context,
+            step = step,
+            forSpeech = true
+        )
         val spokenDist = OsmNavigationService.formatSpokenDistance(dist)
         val message = context.getString(R.string.tts_nav_step, spokenDist, instructionText)
         return VoiceAnnouncement(key = token, message = message, priority = 1)
@@ -846,6 +959,8 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
     private fun buildOfflineDemoRoute(profile: VehicleProfile): NavigationRoute {
         val pts = AlertPointsRepository.demoRouteWaypoints
         val totalDist = computePolylineDistanceMeters(pts)
+        val bearing0 = computeBearing(pts.first(), pts[3])
+        val bearing1 = computeBearing(pts[3], pts.last())
         val steps = listOf(
             NavigationStep(
                 index = 0,
@@ -853,7 +968,8 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
                 roadName = "Đường Cộng Hòa",
                 distanceMeters = 850.0,
                 durationSeconds = 95.0,
-                maneuverLocation = pts.first()
+                maneuverLocation = pts.first(),
+                bearingAfterDegrees = bearing0
             ),
             NavigationStep(
                 index = 1,
@@ -861,7 +977,8 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
                 roadName = "Đường Trường Sơn",
                 distanceMeters = 900.0,
                 durationSeconds = 110.0,
-                maneuverLocation = pts[3]
+                maneuverLocation = pts[3],
+                bearingAfterDegrees = bearing1
             ),
             NavigationStep(
                 index = 2,
