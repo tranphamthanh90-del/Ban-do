@@ -60,21 +60,25 @@ class OverpassAlertService {
                 [out:json][timeout:18];
                 (
                   node["highway"="speed_camera"](around:%d,%.5f,%.5f);
+                  node["enforcement"~"maxspeed|speed|traffic_signals|red_light"](around:%d,%.5f,%.5f);
                   node["highway"="traffic_signals"](around:%d,%.5f,%.5f);
                   node["traffic_sign"](around:%d,%.5f,%.5f);
                   way["highway"~"^(primary|secondary|tertiary|trunk|residential|unclassified)$"]["oneway"="yes"](around:%d,%.5f,%.5f);
                   way["highway"]["parking:both"="no"](around:%d,%.5f,%.5f);
                   way["highway"]["parking:lane:both"~"no_stopping|no_parking"](around:%d,%.5f,%.5f);
+                  way["highway"]["overtaking"="no"](around:%d,%.5f,%.5f);
                   way["highway"]["motorcar"="no"](around:%d,%.5f,%.5f);
                   way["highway"]["motorcycle"="no"](around:%d,%.5f,%.5f);
                   way["highway"]["hgv"="no"](around:%d,%.5f,%.5f);
                   way["highway"]["motor_vehicle"="no"](around:%d,%.5f,%.5f);
                 );
-                out center 90;
+                out center 95;
                 """.trimIndent(),
                 radiusMeters, center.lat, center.lng,
                 radiusMeters, center.lat, center.lng,
                 radiusMeters, center.lat, center.lng,
+                radiusMeters, center.lat, center.lng,
+                wayRadius, center.lat, center.lng,
                 wayRadius, center.lat, center.lng,
                 wayRadius, center.lat, center.lng,
                 wayRadius, center.lat, center.lng,
@@ -89,7 +93,7 @@ class OverpassAlertService {
 
             val request = Request.Builder()
                 .url("https://overpass-api.de/api/interpreter")
-                .header("User-Agent", "MapChiDuongCanhBaoAndroid/2.1 (OpenStreetMap Overpass Client)")
+                .header("User-Agent", "MapChiDuongCanhBaoAndroid/2.2 (OpenStreetMap Overpass Client)")
                 .post(requestBody)
                 .build()
 
@@ -165,9 +169,11 @@ class OverpassAlertService {
         tags: JSONObject
     ): AlertPoint? {
         val highway = tags.optString("highway").orEmpty().lowercase(Locale.ROOT)
+        val enforcement = tags.optString("enforcement").orEmpty().lowercase(Locale.ROOT)
         val trafficSign = tags.optString("traffic_sign").orEmpty().lowercase(Locale.ROOT)
         val osmName = tags.optString("name").orEmpty().trim()
         val oneway = tags.optString("oneway").orEmpty().lowercase(Locale.ROOT)
+        val overtaking = tags.optString("overtaking").orEmpty().lowercase(Locale.ROOT)
         val parkingBoth = tags.optString("parking:both").orEmpty().lowercase(Locale.ROOT)
         val parkingLane = tags.optString("parking:lane:both").orEmpty().lowercase(Locale.ROOT)
         val motorcar = tags.optString("motorcar").orEmpty().lowercase(Locale.ROOT)
@@ -187,9 +193,14 @@ class OverpassAlertService {
         var radius = 200f
 
         when {
-            highway == "speed_camera" -> {
+            highway == "speed_camera" || enforcement.contains("speed") -> {
                 alertType = AlertType.SPEED_CAMERA
-                defaultTitle = if (osmName.isNotEmpty()) osmName else "Camera tốc độ (OSM #$id)"
+                defaultTitle = if (osmName.isNotEmpty()) osmName else "Camera phạt nguội tốc độ (OSM #$id)"
+                radius = 340f
+            }
+            enforcement.contains("traffic_signals") || enforcement.contains("red_light") -> {
+                alertType = AlertType.RED_LIGHT_CAMERA
+                defaultTitle = if (osmName.isNotEmpty()) "Camera vượt đèn đỏ $osmName" else "Camera phạt nguội vượt đèn đỏ (OSM)"
                 radius = 320f
             }
             highway == "traffic_signals" -> {
@@ -219,6 +230,11 @@ class OverpassAlertService {
                 alertType = AlertType.NO_PARKING
                 defaultTitle = if (osmName.isNotEmpty()) "Cấm đỗ xe $osmName" else "Đoạn đường cấm đỗ xe (OSM)"
                 radius = 200f
+            }
+            overtaking == "no" -> {
+                alertType = AlertType.NO_OVERTAKING
+                defaultTitle = if (osmName.isNotEmpty()) "Cấm vượt $osmName" else "Đoạn đường cấm vượt (OSM)"
+                radius = 230f
             }
             motorVehicle == "no" -> {
                 alertType = AlertType.ROAD_PROHIBITED
@@ -298,6 +314,14 @@ class OverpassAlertService {
                 AlertType.ONE_WAY_ROAD to ApplicableVehicles.ALL
             raw.contains("w.204") || raw.contains("two_way") ->
                 AlertType.TWO_WAY_ROAD to ApplicableVehicles.ALL
+            raw.contains("p.123a") || raw.contains("no_left_turn") ->
+                AlertType.NO_LEFT_TURN to ApplicableVehicles.ALL
+            raw.contains("p.123b") || raw.contains("no_right_turn") ->
+                AlertType.NO_RIGHT_TURN to ApplicableVehicles.ALL
+            raw.contains("p.124") || raw.contains("no_u_turn") ->
+                AlertType.NO_UTURN to ApplicableVehicles.ALL
+            raw.contains("p.125") || raw.contains("no_overtaking") ->
+                AlertType.NO_OVERTAKING to ApplicableVehicles.ALL
             raw.contains("p.127") || raw.contains("maxspeed") ->
                 AlertType.SPEED_ZONE to ApplicableVehicles.ALL
             else -> null to ApplicableVehicles.ALL

@@ -70,6 +70,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -93,6 +94,7 @@ import com.example.model.ActiveAlert
 import com.example.model.AlertFilterGroup
 import com.example.model.AlertPoint
 import com.example.model.AlertSource
+import com.example.model.AlertType
 import com.example.model.ApplicableVehicles
 import com.example.model.DrivingTelemetry
 import com.example.model.MapCameraView
@@ -373,6 +375,48 @@ fun TopAlertBanner(
                         }
 
                         Column(modifier = Modifier.weight(1f)) {
+                            if (!isInPipMode && activeAlert != null && !isOverspeeding) {
+                                val catRes = alertCategoryHeaderRes(activeAlert.point.type)
+                                val showSpeedLimitPill = isSpeedOrCameraAlert(activeAlert.point.type)
+                                val limitKmh = activeAlert.point.speedLimitFor(vehicleProfile)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(contentColor.copy(alpha = 0.22f))
+                                            .padding(horizontal = 6.dp, vertical = 1.5.dp)
+                                    ) {
+                                        Text(
+                                            text = stringResource(catRes),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = contentColor,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    if (showSpeedLimitPill) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(CockpitObsidian.copy(alpha = 0.42f))
+                                                .padding(horizontal = 6.dp, vertical = 1.5.dp)
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.alert_sign_max_speed_pill, limitKmh),
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = Color.White,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(2.dp))
+                            }
+
                             val headline = when {
                                 isOverspeeding -> stringResource(R.string.overspeed_warning, speedLimitKmh)
                                 activeAlert != null -> stringResource(
@@ -458,14 +502,19 @@ fun FloatingAlertSignCard(
         modifier = modifier
     ) {
         if (primaryAlert != null) {
-            val accentColor = alertTypeColor(primaryAlert.point.type)
-            val isDanger = isOverspeeding || primaryAlert.point.type.isHighPriorityDanger
+            val alertType = primaryAlert.point.type
+            val accentColor = alertTypeColor(alertType)
+            val isProhibition = alertType.group == AlertFilterGroup.PROHIBITION
+            val isCameraOrSpeed = isSpeedOrCameraAlert(alertType)
+            val isDanger = isOverspeeding || alertType.isHighPriorityDanger || isProhibition
             val borderColor = if (isDanger) {
-                SpeedDangerRed.copy(alpha = pulseAlpha)
+                accentColor.copy(alpha = pulseAlpha)
             } else {
                 accentColor.copy(alpha = 0.88f)
             }
-            val signTitle = stringResource(primaryAlert.point.type.titleRes)
+            val signTitle = stringResource(alertType.titleRes)
+            val categoryLabel = stringResource(alertCategoryHeaderRes(alertType))
+            val limitKmh = primaryAlert.point.speedLimitFor(vehicleProfile)
             val cdText = stringResource(
                 R.string.alert_sign_box_cd,
                 signTitle,
@@ -483,8 +532,8 @@ fun FloatingAlertSignCard(
                     shadowElevation = if (isDanger) 14.dp else 10.dp,
                     modifier = Modifier
                         .widthIn(
-                            min = if (isInPipMode) 88.dp else 128.dp,
-                            max = if (isInPipMode) 118.dp else 156.dp
+                            min = if (isInPipMode) 88.dp else 132.dp,
+                            max = if (isInPipMode) 118.dp else 160.dp
                         )
                         .clip(RoundedCornerShape(if (isInPipMode) 14.dp else 20.dp))
                         .clickable(enabled = !isInPipMode) { onSelectAlert(primaryAlert.point) }
@@ -494,12 +543,39 @@ fun FloatingAlertSignCard(
                     Column(
                         modifier = Modifier.padding(
                             horizontal = if (isInPipMode) 8.dp else 10.dp,
-                            vertical = if (isInPipMode) 6.dp else 9.dp
+                            vertical = if (isInPipMode) 6.dp else 8.dp
                         ),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(if (isInPipMode) 4.dp else 6.dp)
+                        verticalArrangement = Arrangement.spacedBy(if (isInPipMode) 3.dp else 5.dp)
                     ) {
-                        // Top QCVN code pill + live distance badge
+                        // Bold category banner strip: CAMERA PHẠT NGUỘI / PHẠT TỐC ĐỘ / BIỂN CẤM
+                        if (!isInPipMode) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(accentColor.copy(alpha = 0.26f))
+                                    .padding(horizontal = 6.dp, vertical = 2.5.dp)
+                            ) {
+                                Text(
+                                    text = categoryLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                    color = if (alertType.group == AlertFilterGroup.HAZARD_INFRA ||
+                                        alertType.group == AlertFilterGroup.TRAFFIC_LIGHT
+                                    ) {
+                                        AlertNoStopAmber
+                                    } else {
+                                        Color.White
+                                    },
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        // QCVN code pill + live distance badge
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -508,11 +584,11 @@ fun FloatingAlertSignCard(
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
-                                    .background(accentColor.copy(alpha = 0.24f))
-                                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                                    .background(accentColor.copy(alpha = 0.22f))
+                                    .padding(horizontal = 5.dp, vertical = 1.5.dp)
                             ) {
                                 Text(
-                                    text = primaryAlert.point.type.qcvnCode,
+                                    text = alertType.qcvnCode,
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontSize = if (isInPipMode) 9.sp else 10.sp
                                     ),
@@ -537,10 +613,28 @@ fun FloatingAlertSignCard(
 
                         // Large official QCVN 41 sign graphic
                         QcvnSignBadge(
-                            type = primaryAlert.point.type,
-                            speedLimitKmh = primaryAlert.point.speedLimitFor(vehicleProfile),
-                            size = if (isInPipMode) 38.dp else 64.dp
+                            type = alertType,
+                            speedLimitKmh = limitKmh,
+                            size = if (isInPipMode) 36.dp else 58.dp
                         )
+
+                        // Speed limit chip for Camera phạt nguội & Phạt tốc độ
+                        if (!isInPipMode && isCameraOrSpeed) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = TrafficSignWhite,
+                                border = BorderStroke(1.6.dp, AlertCameraRed)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.alert_sign_max_speed_pill, limitKmh),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    color = TrafficSignBlack,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.5.dp)
+                                )
+                            }
+                        }
 
                         // Vietnamese sign name
                         Text(
@@ -548,7 +642,7 @@ fun FloatingAlertSignCard(
                             style = if (isInPipMode) {
                                 MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 11.sp)
                             } else {
-                                MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp, lineHeight = 14.sp)
+                                MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp, lineHeight = 13.5.sp)
                             },
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
@@ -585,7 +679,7 @@ fun FloatingAlertSignCard(
                             Surface(
                                 color = CockpitGlass,
                                 shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(1.2.dp, secColor.copy(alpha = 0.75f)),
+                                border = BorderStroke(1.2.dp, secColor.copy(alpha = 0.78f)),
                                 shadowElevation = 8.dp,
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
@@ -594,26 +688,35 @@ fun FloatingAlertSignCard(
                                     .semantics { contentDescription = secCd }
                                     .testTag("floating_alert_secondary_${sec.point.type.name.lowercase()}")
                             ) {
-                                Column(
+                                Row(
                                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     QcvnSignBadge(
                                         type = sec.point.type,
                                         speedLimitKmh = sec.point.speedLimitFor(vehicleProfile),
-                                        size = 34.dp
+                                        size = 30.dp
                                     )
-                                    Text(
-                                        text = stringResource(
-                                            R.string.alert_sign_box_distance_m,
-                                            sec.distanceMeters
-                                        ),
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                        color = Color.White,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1
-                                    )
+                                    Column(horizontalAlignment = Alignment.Start) {
+                                        Text(
+                                            text = sec.point.type.qcvnCode,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
+                                            color = secColor,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            maxLines = 1
+                                        )
+                                        Text(
+                                            text = stringResource(
+                                                R.string.alert_sign_box_distance_m,
+                                                sec.distanceMeters
+                                            ),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -622,6 +725,36 @@ fun FloatingAlertSignCard(
             }
         }
     }
+}
+
+private fun alertCategoryHeaderRes(type: AlertType): Int = when (type) {
+    AlertType.SPEED_CAMERA,
+    AlertType.RED_LIGHT_CAMERA,
+    AlertType.LANE_CAMERA,
+    AlertType.NO_STOP_CAMERA -> R.string.alert_cat_camera_fine
+
+    AlertType.MOBILE_RADAR,
+    AlertType.SPEED_ZONE -> R.string.alert_cat_speed_fine
+
+    AlertType.RESIDENTIAL_ENTER,
+    AlertType.RESIDENTIAL_EXIT,
+    AlertType.END_RESTRICTIONS -> R.string.alert_cat_residential
+
+    else -> if (type.group == AlertFilterGroup.PROHIBITION) {
+        R.string.alert_cat_prohibition
+    } else {
+        R.string.alert_cat_warning
+    }
+}
+
+private fun isSpeedOrCameraAlert(type: AlertType): Boolean = when (type) {
+    AlertType.SPEED_CAMERA,
+    AlertType.RED_LIGHT_CAMERA,
+    AlertType.LANE_CAMERA,
+    AlertType.NO_STOP_CAMERA,
+    AlertType.MOBILE_RADAR,
+    AlertType.SPEED_ZONE -> true
+    else -> false
 }
 
 @Composable
@@ -983,7 +1116,7 @@ fun MapZoomControls(
 ) {
     Surface(
         color = CockpitGlass,
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(24.dp),
         border = BorderStroke(
             width = if (isZoomLocked) 1.5.dp else 1.dp,
             color = if (isZoomLocked) AlertNoStopAmber else CockpitBorder
@@ -991,22 +1124,7 @@ fun MapZoomControls(
         shadowElevation = 8.dp,
         modifier = modifier.testTag("map_zoom_controls")
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            IconButton(
-                onClick = onZoomIn,
-                modifier = Modifier.testTag("map_zoom_in_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Add,
-                    contentDescription = stringResource(R.string.map_zoom_in_cd),
-                    tint = Color.White,
-                    modifier = Modifier.size(24.dp)
-                )
-            }
-            HorizontalDivider(
-                color = CockpitBorder,
-                modifier = Modifier.width(30.dp)
-            )
+        Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(
                 onClick = onZoomOut,
                 modifier = Modifier.testTag("map_zoom_out_button")
@@ -1015,12 +1133,12 @@ fun MapZoomControls(
                     imageVector = Icons.Rounded.Remove,
                     contentDescription = stringResource(R.string.map_zoom_out_cd),
                     tint = Color.White,
-                    modifier = Modifier.size(24.dp)
+                    modifier = Modifier.size(22.dp)
                 )
             }
-            HorizontalDivider(
+            VerticalDivider(
                 color = CockpitBorder,
-                modifier = Modifier.width(30.dp)
+                modifier = Modifier.height(24.dp)
             )
             IconButton(
                 onClick = onToggleZoomLock,
@@ -1035,8 +1153,23 @@ fun MapZoomControls(
                     contentDescription = stringResource(
                         if (isZoomLocked) R.string.map_zoom_unlock_cd else R.string.map_zoom_lock_cd
                     ),
-                    tint = if (isZoomLocked) AlertNoStopAmber else Color.White.copy(alpha = 0.82f),
-                    modifier = Modifier.size(21.dp)
+                    tint = if (isZoomLocked) AlertNoStopAmber else Color.White.copy(alpha = 0.85f),
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            VerticalDivider(
+                color = CockpitBorder,
+                modifier = Modifier.height(24.dp)
+            )
+            IconButton(
+                onClick = onZoomIn,
+                modifier = Modifier.testTag("map_zoom_in_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = stringResource(R.string.map_zoom_in_cd),
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp)
                 )
             }
         }

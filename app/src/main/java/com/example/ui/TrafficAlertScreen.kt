@@ -223,19 +223,6 @@ fun TrafficAlertScreen(
             }
         }
 
-        // 2b. On-screen Map Zoom Controls (+ / - / Lock) on the unobstructed middle-left edge (hidden in PiP)
-        if (!isInPipMode && uiState.searchSuggestions.isEmpty()) {
-            MapZoomControls(
-                isZoomLocked = uiState.preferences.lockMapZoom,
-                onZoomIn = { viewModel.zoomInMap() },
-                onZoomOut = { viewModel.zoomOutMap() },
-                onToggleZoomLock = { viewModel.toggleLockMapZoom() },
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .padding(start = 12.dp)
-            )
-        }
-
         // 3. Right Floating Cockpit Action Rail (hidden in PiP)
         if (!isInPipMode) {
             CockpitActionRail(
@@ -292,6 +279,16 @@ fun TrafficAlertScreen(
                     onNavigateToPoint = { viewModel.navigateToAlertPoint(uiState.selectedPoint) },
                     onDeleteCustomPoint = { id -> viewModel.deleteCustomAlertPoint(id) },
                     onDismiss = { viewModel.selectAlertPoint(null) }
+                )
+            }
+
+            // Sleek horizontal Zoom Bar (- | Lock | +) docked cleanly above Speedometer — never overlaps top alert signs
+            if (!isInPipMode && uiState.searchSuggestions.isEmpty()) {
+                MapZoomControls(
+                    isZoomLocked = uiState.preferences.lockMapZoom,
+                    onZoomIn = { viewModel.zoomInMap() },
+                    onZoomOut = { viewModel.zoomOutMap() },
+                    onToggleZoomLock = { viewModel.toggleLockMapZoom() }
                 )
             }
 

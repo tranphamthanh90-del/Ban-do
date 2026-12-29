@@ -1328,17 +1328,66 @@ class TrafficAlertViewModel(application: Application) : AndroidViewModel(applica
                     priority = 3
                 )
                 activeAlert != null -> {
-                    val typeTitle = context.getString(activeAlert.point.type.titleRes)
-                    buildAlertVoiceIfEligible(
-                        key = activeAlert.point.id,
-                        message = context.getString(
-                            R.string.tts_alert_ahead,
+                    val point = activeAlert.point
+                    val type = point.type
+                    val typeTitle = context.getString(type.titleRes)
+                    val limitForVehicle = point.speedLimitFor(activeVehicle)
+                    val rangeStage = if (activeAlert.distanceMeters <= 100 &&
+                        (type.isHighPriorityDanger || type.group == AlertFilterGroup.PROHIBITION)
+                    ) {
+                        "close"
+                    } else {
+                        "far"
+                    }
+                    val alertSpeechKey = "${point.id}_$rangeStage"
+
+                    val spokenMessage = when (type) {
+                        AlertType.SPEED_CAMERA -> context.getString(
+                            R.string.tts_camera_speed_ahead,
+                            activeAlert.distanceMeters,
+                            typeTitle,
+                            limitForVehicle
+                        )
+                        AlertType.RED_LIGHT_CAMERA,
+                        AlertType.LANE_CAMERA,
+                        AlertType.NO_STOP_CAMERA -> context.getString(
+                            R.string.tts_camera_general_ahead,
                             activeAlert.distanceMeters,
                             typeTitle
-                        ),
-                        playBeep = state.preferences.beepAlertsEnabled &&
-                            activeAlert.point.type.isHighPriorityDanger,
-                        priority = 2
+                        )
+                        AlertType.MOBILE_RADAR,
+                        AlertType.SPEED_ZONE -> context.getString(
+                            R.string.tts_speed_trap_ahead,
+                            activeAlert.distanceMeters,
+                            typeTitle,
+                            limitForVehicle
+                        )
+                        else -> if (type.group == AlertFilterGroup.PROHIBITION) {
+                            context.getString(
+                                R.string.tts_prohibition_ahead,
+                                activeAlert.distanceMeters,
+                                typeTitle
+                            )
+                        } else {
+                            context.getString(
+                                R.string.tts_alert_ahead,
+                                activeAlert.distanceMeters,
+                                typeTitle
+                            )
+                        }
+                    }
+
+                    val shouldPlayBeep = state.preferences.beepAlertsEnabled && (
+                        type.isHighPriorityDanger ||
+                            type.group == AlertFilterGroup.PROHIBITION ||
+                            (type == AlertType.SPEED_ZONE && telemetry.speedKmh > limitForVehicle)
+                        )
+
+                    buildAlertVoiceIfEligible(
+                        key = alertSpeechKey,
+                        message = spokenMessage,
+                        playBeep = shouldPlayBeep,
+                        priority = if (type.isHighPriorityDanger || type.group == AlertFilterGroup.PROHIBITION) 2 else 1
                     )
                 }
                 else -> null
